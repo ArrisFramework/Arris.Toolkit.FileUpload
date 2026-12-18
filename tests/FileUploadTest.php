@@ -621,6 +621,7 @@ class FileUploadTest extends TestCase
         $this->assertSame('image/jpeg', $capturedSource->mimeType);
         $this->assertSame($tmpFile, $capturedSource->tmpName);
         $this->assertSame('photo.png', $capturedSource->relativePath);
+        $this->assertSame('jpg', $capturedSource->extension);
         $this->assertIsInt($capturedSource->width);
         $this->assertIsInt($capturedSource->height);
 
@@ -633,6 +634,84 @@ class FileUploadTest extends TestCase
 
         @unlink($tmpFile);
         @unlink($targetDir);
+    }
+
+    public function testDefaultFilenameGeneratorUsesContentMime(): void
+    {
+        $upload = FileUpload::fromFile([
+            'name' => 'photo.webp',
+            'type' => 'image/webp',
+            'tmp_name' => '',
+            'error' => UPLOAD_ERR_OK,
+            'size' => 100,
+        ]);
+        $upload->setTargetPath('/tmp/upload_default_name_' . getmypid());
+
+        $source = new FileUploadResult(
+            isSuccess: true,
+            stage: FileUploadResult::STAGE_UPLOADED,
+            originalName: 'photo.webp',
+            mimeType: 'image/jpeg',
+            extension: 'jpg',
+        );
+
+        $reflection = new \ReflectionMethod($upload, 'generateFilename');
+        $reflection->setAccessible(true);
+        $filename = $reflection->invoke($upload, $source);
+
+        $this->assertMatchesRegularExpression('/^\d{4}_\d{2}_\d{2}__[0-9a-f.]+\\.jpg$/i', $filename);
+        $this->assertStringNotContainsString('photo', $filename);
+    }
+
+    public function testDefaultFilenameGeneratorFallsBackToSanitizedOriginalExtension(): void
+    {
+        $upload = FileUpload::fromFile([
+            'name' => 'archive.TAR.GZ',
+            'type' => 'application/octet-stream',
+            'tmp_name' => '',
+            'error' => UPLOAD_ERR_OK,
+            'size' => 100,
+        ]);
+
+        $source = new FileUploadResult(
+            isSuccess: true,
+            stage: FileUploadResult::STAGE_UPLOADED,
+            originalName: 'archive.TAR.GZ',
+            relativePath: 'archive.TAR.GZ',
+            mimeType: null,
+            extension: null,
+        );
+
+        $reflection = new \ReflectionMethod($upload, 'generateFilename');
+        $reflection->setAccessible(true);
+        $filename = $reflection->invoke($upload, $source);
+
+        $this->assertStringEndsWith('.gz', $filename);
+    }
+
+    public function testDefaultFilenameGeneratorUnknownMimeUsesDat(): void
+    {
+        $upload = FileUpload::fromFile([
+            'name' => 'data.bin',
+            'type' => 'application/octet-stream',
+            'tmp_name' => '',
+            'error' => UPLOAD_ERR_OK,
+            'size' => 100,
+        ]);
+
+        $source = new FileUploadResult(
+            isSuccess: true,
+            stage: FileUploadResult::STAGE_UPLOADED,
+            originalName: 'data.bin',
+            mimeType: 'application/x-unknown',
+            extension: 'dat',
+        );
+
+        $reflection = new \ReflectionMethod($upload, 'generateFilename');
+        $reflection->setAccessible(true);
+        $filename = $reflection->invoke($upload, $source);
+
+        $this->assertStringEndsWith('.dat', $filename);
     }
 
     public function testWithFileResetsUploadCaches(): void

@@ -5,6 +5,7 @@ namespace Arris\Toolkit;
 use Arris\Toolkit\FileUpload\ErrorCode;
 use Arris\Toolkit\FileUpload\ErrorMessages;
 use Arris\Toolkit\FileUpload\ImageConvertor;
+use Arris\Toolkit\FileUpload\MimeMap;
 use InvalidArgumentException;
 
 class FileUpload
@@ -328,7 +329,8 @@ class FileUpload
             width: $width,
             height: $height,
             tmpName: $this->file['tmp_name'] ?? null,
-            relativePath: $this->file['full_path'] ?? ($this->file['name'] ?? null)
+            relativePath: $this->file['full_path'] ?? ($this->file['name'] ?? null),
+            extension: $mimeType !== null ? MimeMap::extensionFor($mimeType) : null
         );
     }
 
@@ -423,7 +425,11 @@ class FileUpload
 
         if (!empty($this->allowedMimeTypes)) {
             $mimeType = $this->detectMimeType();
-            if (!in_array($mimeType, $this->allowedMimeTypes, true)) {
+            $allowed = array_map(
+                static fn(string $mime): string => MimeMap::normalize($mime),
+                $this->allowedMimeTypes
+            );
+            if ($mimeType === null || !in_array($mimeType, $allowed, true)) {
                 $this->pushError(ErrorCode::INVALID_MIME_TYPE, ['mime_type' => $mimeType]);
                 $valid = false;
             }
@@ -678,7 +684,8 @@ class FileUpload
                 width: $width,
                 height: $height,
                 tmpName: $this->file['tmp_name'] ?? null,
-                relativePath: $this->file['full_path'] ?? ($this->file['name'] ?? null)
+                relativePath: $this->file['full_path'] ?? ($this->file['name'] ?? null),
+                extension: $mimeType !== null ? MimeMap::extensionFor($mimeType) : null
             );
         }
 
@@ -699,9 +706,9 @@ class FileUpload
             return null;
         }
 
-        $detected = mime_content_type($this->file['tmp_name']);
+        $detected = @mime_content_type($this->file['tmp_name']);
 
-        return $this->detectedMimeType = $detected ?: null;
+        return $this->detectedMimeType = $detected ? MimeMap::normalize($detected) : null;
     }
 
     private function generateFilename(FileUploadResult $source): string
@@ -710,27 +717,36 @@ class FileUpload
             return ($this->filenameGenerator)($source);
         }
 
-        $originalName = $source->originalName ?? '';
+        $extension = $source->extension ?? null;
 
-        $targetFile = $this->targetPath . $originalName;
-
-        if (!file_exists($targetFile)) {
-            return $originalName;
+        if ($extension === null || $extension === '') {
+            if ($source->mimeType !== null) {
+                $extension = MimeMap::extensionFor($source->mimeType);
+            } else {
+                $relativePath = $source->relativePath ?: $source->originalName ?: '';
+                $extension = MimeMap::sanitizeExtension((string)pathinfo($relativePath, PATHINFO_EXTENSION));
+            }
         }
 
-        $info = pathinfo($originalName);
-        $filename = $info['filename'];
-        $extension = $info['extension'] ?? '';
+        $extension = MimeMap::sanitizeExtension((string)$extension);
+        if ($extension === '') {
+            $extension = 'dat';
+        }
+        if ($extension === 'jpeg') {
+            $extension = 'jpg';
+        }
+
+        $uuid = uniqid(more_entropy: true);
+        $dt = date('Y_m_d_');
+        $filename = $dt . '_' . $uuid . '.' . $extension;
 
         $counter = 1;
-        do {
-            $suffix = '_' . $counter;
-            $newFilename = $filename . $suffix . ($extension ? '.' . $extension : '');
-            $newFilepath = $this->targetPath . $newFilename;
+        while ($this->targetPath !== null && file_exists($this->targetPath . $filename)) {
+            $filename = $dt . '_' . $uuid . '_' . $counter . '.' . $extension;
             $counter++;
-        } while (file_exists($newFilepath));
+        }
 
-        return $newFilename;
+        return $filename;
     }
 
     private function getImageDimensions(string $filepath, string $mimeType): array

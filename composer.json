@@ -18,6 +18,9 @@
     "require-dev": {
         "phpunit/phpunit": "^10.5"
     },
+    "suggest": {
+        "karelwintersky/arris.toolkit.mimetypes": "Extended MIME type detection for custom filename generators"
+    },
     "autoload": {
         "psr-4": {
             "Arris\\Toolkit\\": "sources/"
