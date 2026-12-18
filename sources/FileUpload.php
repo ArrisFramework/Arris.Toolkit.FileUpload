@@ -773,7 +773,7 @@ class FileUpload
             $extension = 'jpg';
         }
 
-        return $extension !== '' ? $extension : 'dat';
+        return $extension !== '' ? $extension : 'bin';
     }
 
     private function replaceExtension(string $filename, string $extension): string
@@ -936,7 +936,7 @@ class FileUpload
 
         $extension = MimeMap::sanitizeExtension((string)$extension);
         if ($extension === '') {
-            $extension = 'dat';
+            $extension = 'bin';
         }
         if ($extension === 'jpeg') {
             $extension = 'jpg';

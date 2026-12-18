@@ -12,7 +12,7 @@ Technical reference for the agent. Work with this package without digging throug
 ## Overview
 
 - Repository: `/var/www.arris/Arris.Toolkit.FileUpload/`
-- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.8` (from git commit messages; no `version` field in composer.json, **no git tags**).
+- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.9` (from git commit messages; no `version` field in composer.json, **no git tags**).
 - Purpose: HTTP file upload library with two-phase API (`uploaded()` → `process()`), built-in + custom validation, content-MIME-driven default filenames, GD image conversion with pluggable converter / deferred conversion, a backed-enum error-code system with an i18n translator, and an `ffprobe` media metadata wrapper.
 - MIT license, `type: library`, PHP `^8.2`. Extensions: ext-fileinfo (required), ext-gd (required for conversion, tests skip if absent).
 
@@ -43,7 +43,7 @@ sources/
     ImageConvertor.php            # GD converter, fluent API, pixel-limit guard
     MediaProbe.php                # ffprobe wrapper (proc_open, timeout), returns MediaProbeResult|false
     MediaProbeResult.php          # immutable readonly value-object of probe
-    MimeMap.php                   # compact MIME canonicalization / MIME→extension map (unknown→dat)
+    MimeMap.php                   # compact MIME canonicalization / MIME→extension map (unknown→bin)
 tests/
   FileUploadTest.php              # 37 tests (main class)
   ConversionTest.php              # 6 tests (conversion DTOs / custom converter)
@@ -109,7 +109,7 @@ Options (`validOptions` / `applyOption` / `setDefaultConfig`): `targetPath`, `al
 
 **Конверсия**: итоговое имя перестраивается по `mimeType`/`extension` из `ConversionResult` (база имени сохраняется, расширение заменяется); генератору не нужно знать целевой формат.
 
-**Дефолт без генератора**: `date('Y_m_d_') . '_' . uniqid(more_entropy: true) . '.ext'`, где `ext` берётся из `$source->extension` / `$source->mimeType` через `MimeMap` (jpeg→jpg, webp, png, heic, mp4, webm, …; неизвестный MIME и `application/octet-stream` → `dat`); при `mimeType=null` — санитизированное расширение из `relativePath ?: originalName`, иначе `dat`; коллизия → суффикс `_N`.
+**Дефолт без генератора**: `date('Y_m_d_') . '_' . uniqid(more_entropy: true) . '.ext'`, где `ext` берётся из `$source->extension` / `$source->mimeType` через `MimeMap` (jpeg→jpg, webp, png, heic, mp4, webm, …; неизвестный MIME и `application/octet-stream` → `bin`); при `mimeType=null` — санитизированное расширение из `relativePath ?: originalName`, иначе `bin`; коллизия → суффикс `_N`.
 
 **Правила употребления**:
 - возвращать только имя файла, без `targetPath`;
@@ -130,7 +130,7 @@ Methods: `toJson(bool $pretty = false): string` (flags `JSON_UNESCAPED_UNICODE |
 - `ConversionRequest` (readonly): `FileUploadResult $source`, `string $targetMimeType`, `int $quality`, `string $targetTempPath`, `bool $force = false`.
 - `ConversionResult` (readonly): `string $mimeType`, `string $extension`, `?ErrorCode $errorCode = null`; factories `applied(mime, ext)`, `deferred(FileUploadResult $source)`, `failed(FileUploadResult $source, ErrorCode $code = CONVERSION_FAILED)`; methods `isSuccess()`, `isDeferred()`.
 - `ConversionStatus` (backed enum): `NOT_REQUESTED`, `APPLIED`, `DEFERRED`, `FAILED`.
-- `MimeMap` (final static): `normalize(string): string` (aliases jpg/pjpeg→jpeg, x-png→png, x-bmp/x-ms-bmp→bmp), `extensionFor(?string): string` (unknown/null→`dat`), `sanitizeExtension(string): string`, `isImage(string): bool`.
+- `MimeMap` (final static): `normalize(string): string` (aliases jpg/pjpeg→jpeg, x-png→png, x-bmp/x-ms-bmp→bmp), `extensionFor(?string): string` (unknown/null/`application/octet-stream`→`bin`), `sanitizeExtension(string): string`, `isImage(string): bool`.
 
 ### `Arris\Toolkit\FileUploadException extends \Exception`
 
@@ -195,6 +195,13 @@ Current status: **119 tests, 501 assertions — all pass** (PHPUnit 10.5.64, PHP
 
 ## History (changelog)
 
+### 0.4.9 — unknown MIME fallback `bin` (was `dat`)
+
+- Changed unknown/empty/null MIME fallback from `dat` to `bin` everywhere: `MimeMap::EXTENSIONS['application/octet-stream']` and `extensionFor()` fallback, `FileUpload::normalizeResultExtension()` / default `generateFilename()` fallback literals. Aligns behavior with `MimeTypes::fromType('application/octet-stream') === 'bin'` and the optional-MimeTypes README snippet.
+- README: all `dat` mentions → `bin`; fixed broken `MimeTypes` snippet (fallback `MimeTypes::fromType() ?: MimeMap::extensionFor()` + final `bin`/`jpeg` guards), fixed typo in generator rules.
+- Tests updated (`MimeMapTest`, `FileUploadTest` unknown MIME test renamed to `...UsesBin`); count unchanged 119 tests / 501 assertions.
+- Note: user had uncommitted README edits before this commit (line wrapping, heading "Свой генератор имён", broken MimeTypes snippet); preserved intent and fixed the snippet/typo in this commit.
+
 ### 0.4.8 — README rewrite
 
 - README rewritten in plain language: actual two-stage behavior, safe default filename generator + optional MimeTypes snippet, validation, conversion (built-in/custom callback/deferred list, soft conversion errors/statuses), error system, result fields, options, helper classes, FPM static-state limitation.
@@ -203,7 +210,7 @@ Current status: **119 tests, 501 assertions — all pass** (PHPUnit 10.5.64, PHP
 
 ### 0.4.3 — safe default filename generator + MimeMap
 
-- Added `MimeMap` (compact MIME normalization/extension map; unknown/`application/octet-stream` → `dat`, aliases jpg/pjpeg/x-png/x-bmp/x-ms-bmp).
+- Added `MimeMap` (compact MIME normalization/extension map; unknown/`application/octet-stream` → `dat`, aliases jpg/pjpeg/x-png/x-bmp/x-ms-bmp; в 0.4.9 fallback заменён на `bin`).
 - Default `generateFilename()` now uses `date('Y_m_d_') . '_' . uniqid(more_entropy: true) . '.' . ext` with ext from actual MIME (`$source->extension`/`MimeMap`), not client filename; fallback sanitized original extension only if MIME is null; collision suffix `_N`. Custom `filenameGenerator` still takes `FileUploadResult $source`.
 - `uploaded()`/`ensureUploadedResult()` populate `FileUploadResult->extension` from detected MIME; `detectMimeType()` normalizes MIME via `MimeMap`; `allowedMimeTypes` comparison normalized.
 - `composer.json` `suggest` adds `karelwintersky/arris.toolkit.mimetypes`; README documents optional MimeTypes usage + built-in default.
@@ -259,4 +266,4 @@ The previous AGENTS.md was an untracked draft (never committed; identical copy i
 
 ### Package history (from git commits, 0.0.1 → 0.3.0)
 
-`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` (HEAD). Initial commit is pre-0.0.1.
+`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` → `0.4.9` (HEAD). Initial commit is pre-0.0.1.

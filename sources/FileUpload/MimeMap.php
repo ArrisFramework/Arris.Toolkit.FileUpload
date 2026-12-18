@@ -38,7 +38,7 @@ final class MimeMap
         'application/json'         => 'json',
         'text/plain'               => 'txt',
         'text/csv'                 => 'csv',
-        'application/octet-stream' => 'dat',
+        'application/octet-stream' => 'bin',
     ];
 
     /**
@@ -54,15 +54,15 @@ final class MimeMap
     }
 
     /**
-     * Возвращает расширение по MIME-типу. Для неизвестного типа — 'dat'.
+     * Возвращает расширение по MIME-типу. Для неизвестного типа — 'bin'.
      */
     public static function extensionFor(?string $mime): string
     {
         if ($mime === null || trim($mime) === '') {
-            return 'dat';
+            return 'bin';
         }
 
-        return self::EXTENSIONS[self::normalize($mime)] ?? 'dat';
+        return self::EXTENSIONS[self::normalize($mime)] ?? 'bin';
     }
 
     /**

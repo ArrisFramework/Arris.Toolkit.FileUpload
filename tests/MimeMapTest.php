@@ -30,12 +30,12 @@ class MimeMapTest extends TestCase
         $this->assertSame('pdf', MimeMap::extensionFor('application/pdf'));
     }
 
-    public function testExtensionForUnknownReturnsDat(): void
+    public function testExtensionForUnknownReturnsBin(): void
     {
-        $this->assertSame('dat', MimeMap::extensionFor(null));
-        $this->assertSame('dat', MimeMap::extensionFor(''));
-        $this->assertSame('dat', MimeMap::extensionFor('application/octet-stream'));
-        $this->assertSame('dat', MimeMap::extensionFor('application/x-unknown'));
+        $this->assertSame('bin', MimeMap::extensionFor(null));
+        $this->assertSame('bin', MimeMap::extensionFor(''));
+        $this->assertSame('bin', MimeMap::extensionFor('application/octet-stream'));
+        $this->assertSame('bin', MimeMap::extensionFor('application/x-unknown'));
     }
 
     public function testSanitizeExtension(): void

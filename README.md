@@ -37,13 +37,15 @@ if ($result->isSuccess) {
 }
 ```
 
-Пример выше примет JPEG, PNG или WebP (независимо от расширения в имени файла) и сохранит его в WebP. Если исходный файл уже WebP, перекодирования не будет, но расширение на диске всё равно будет правильным — `.webp`.
+Пример выше примет JPEG, PNG или WebP (независимо от расширения в имени файла) и сохранит его в WebP. 
+Если исходный файл уже WebP, перекодирования не будет, но расширение на диске всё равно будет правильным — `.webp`.
 
 ## Два этапа загрузки
 
 ### `uploaded()` — проверка файла
 
-Проверяет, что файл действительно пришёл через HTTP (`is_uploaded_file()`), что нет ошибки загрузки PHP и что файл прошёл валидацию: MIME, размер, кастомные валидаторы. Возвращает `FileUploadResult` со стадией `uploaded`.
+Проверяет, что файл действительно пришёл через HTTP (`is_uploaded_file()`), что нет ошибки загрузки PHP и что файл прошёл валидацию: 
+MIME, размер, кастомные валидаторы. Возвращает `FileUploadResult` со стадией `uploaded`.
 
 ```php
 $upload = FileUpload::fromFile($_FILES['photo']);
@@ -67,7 +69,8 @@ $check->height;        // высота, если это изображение
 
 ### `process()` — конвертация и сохранение
 
-Если до этого уже вызывался `uploaded()`, повторной валидации не будет. Если вызывался только `validate()`, `process()` тоже не станет прогонять валидаторы второй раз. Если не вызывалось ничего — `process()` сам выполнит загрузку/валидацию.
+Если до этого уже вызывался `uploaded()`, повторной валидации не будет. Если вызывался только `validate()`, `process()` 
+тоже не станет прогонять валидаторы второй раз. Если не вызывалось ничего — `process()` сам выполнит загрузку/валидацию.
 
 ```php
 $result = $upload->process();
@@ -85,7 +88,8 @@ if ($result->isSuccess) {
 
 ## Конфигурация
 
-Настройки можно задать тремя способами: глобально через `setDefaultConfig()` / `applyOption()`, либо на конкретной загрузке через fluent-сеттеры. Глобальный конфиг удобно задавать один раз при старте приложения.
+Настройки можно задать тремя способами: глобально через `setDefaultConfig()` / `applyOption()`, либо на конкретной загрузке через fluent-сеттеры. 
+Глобальный конфиг удобно задавать один раз при старте приложения.
 
 ```php
 use Arris\Toolkit\FileUpload;
@@ -136,28 +140,29 @@ FileUpload::applyOption('locale', 'en');
 
 Расширение берётся из **фактического содержимого** файла (`$source->mimeType`), а не из имени, которое прислал браузер:
 
-- `image/jpeg` → `jpg`
-- `image/png` → `png`
-- `image/gif` → `gif`
-- `image/webp` → `webp`
-- `image/bmp` → `bmp`
-- `image/heic` → `heic`
-- `video/mp4` → `mp4`
-- `video/webm` → `webm`
-- неизвестный MIME и `application/octet-stream` → `dat`
+- `image/jpeg`  → `jpg`
+- `image/png`   → `png`
+- `image/gif`   → `gif`
+- `image/webp`  → `webp`
+- `image/bmp`   → `bmp`
+- `image/heic`  → `heic`
+- `video/mp4`   → `mp4`
+- `video/webm`  → `webm`
+- неизвестный MIME и `application/octet-stream` → `bin`
 
-Поэтому ситуация «загрузили JPEG с именем `photo.webp`» больше не приводит к файлу `.webp` с JPEG внутри. Если имя уже занято, добавляется суффикс `_1`, `_2`, …
+Поэтому ситуация «загрузили JPEG с именем `photo.webp`» не приводит к файлу `.webp` с JPEG внутри. 
+Если имя уже занято, добавляется суффикс `_1`, `_2`, …
 
-### Свой генератор имени
+### Свой генератор имён
 
 Генератор получает один аргумент — `FileUploadResult` стадии `uploaded` с уже собранными метаданными — и возвращает имя файла без пути:
 
+Пример кастомного генератора:
 ```php
 use Arris\Toolkit\FileUploadResult;
 
 $upload->setFilenameGenerator(function (FileUploadResult $source): string {
-    return date('Y_m_d_') . uniqid(more_entropy: true)
-        . ($source->extension ? '.' . $source->extension : '');
+    return date('Y_m_d_') . uniqid(more_entropy: true) . ($source->extension ? '.' . $source->extension : '');
 });
 ```
 
@@ -173,28 +178,40 @@ $upload->setFilenameGenerator(function (FileUploadResult $source): string {
 | `size` | Размер в байтах |
 | `width` / `height` | Размеры изображения (только для `image/*`) |
 
-Генератор вызывается до перемещения файла и до конверсии. Правила:
+Генератор вызывается до перемещения файла и до конверсии. 
 
 - возвращать только имя файла, без `targetPath`;
 - возвращённое значение библиотека не санитизирует — если в нём может быть `../`, `/` или спецсимволы, нормализуйте имя сами;
 - если включена конверсия, итоговое расширение всё равно будет заменено на `extension`/`mimeType` из `ConversionResult`;
 - MIME уже определён, повторно вызывать `mime_content_type()` внутри генератора не нужно.
 
-Если нужна более полная карта MIME-типов, можно поставить `karelwintersky/arris.toolkit.mimetypes` (пакет указан в `suggest`):
+Если нужна более полная карта MIME-типов, можно поставить `karelwintersky/arris.toolkit.mimetypes` (указан в `suggest`).
+
+#### Свой генератор с полной картой MIME (опциональный пакет `MimeTypes`)
+
+Встроенный `MimeMap` уже покрывает основные форматы (jpeg/png/gif/webp/bmp/heic/mp4/webm/pdf и т.п.). Пример ниже нужен только если установлен `karelwintersky/arris.toolkit.mimetypes` и требуется его полная таблица. Это именно пример своего генератора — дефолтный генератор при этом полностью заменяется.
 
 ```php
+use Arris\Toolkit\FileUpload;
 use Arris\Toolkit\FileUpload\MimeMap;
 use Arris\Toolkit\FileUploadResult;
 use Arris\Toolkit\MimeTypes;
 
 FileUpload::setDefaultConfig([
     'filenameGenerator' => function (FileUploadResult $source): string {
-        $extension = $source->mimeType !== null
-            ? MimeTypes::fromType($source->mimeType)
-            : MimeMap::sanitizeExtension(
+        if ($source->mimeType !== null) {
+            // MimeTypes знает больше форматов; для неизвестного MIME — фолбэк на MimeMap (bin)
+            $extension = MimeTypes::fromType($source->mimeType)
+                ?: MimeMap::extensionFor($source->mimeType);
+        } else {
+            $extension = MimeMap::sanitizeExtension(
                 (string)pathinfo($source->relativePath ?: $source->originalName ?: '', PATHINFO_EXTENSION)
             );
+        }
 
+        if ($extension === '') {
+            $extension = 'bin';
+        }
         if ($extension === 'jpeg') {
             $extension = 'jpg';
         }
@@ -538,8 +555,8 @@ use Arris\Toolkit\FileUpload\MimeMap;
 
 MimeMap::normalize('image/jpg');          // image/jpeg
 MimeMap::extensionFor('image/jpeg');      // jpg
-MimeMap::extensionFor('application/octet-stream'); // dat
-MimeMap::extensionFor('application/x-unknown');    // dat
+MimeMap::extensionFor('application/octet-stream'); // bin
+MimeMap::extensionFor('application/x-unknown');    // bin
 MimeMap::sanitizeExtension('.JPG');       // jpg
 MimeMap::isImage('image/webp');           // true
 ```

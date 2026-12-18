@@ -697,7 +697,7 @@ class FileUploadTest extends TestCase
         $this->assertStringEndsWith('.gz', $filename);
     }
 
-    public function testDefaultFilenameGeneratorUnknownMimeUsesDat(): void
+    public function testDefaultFilenameGeneratorUnknownMimeUsesBin(): void
     {
         $upload = FileUpload::fromFile([
             'name' => 'data.bin',
@@ -712,14 +712,14 @@ class FileUploadTest extends TestCase
             stage: FileUploadResult::STAGE_UPLOADED,
             originalName: 'data.bin',
             mimeType: 'application/x-unknown',
-            extension: 'dat',
+            extension: 'bin',
         );
 
         $reflection = new \ReflectionMethod($upload, 'generateFilename');
         $reflection->setAccessible(true);
         $filename = $reflection->invoke($upload, $source);
 
-        $this->assertStringEndsWith('.dat', $filename);
+        $this->assertStringEndsWith('.bin', $filename);
     }
 
     public function testWithFileResetsUploadCaches(): void
