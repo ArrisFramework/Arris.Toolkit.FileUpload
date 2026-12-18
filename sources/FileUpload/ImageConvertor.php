@@ -19,6 +19,10 @@ class ImageConvertor
         'image/webp',
     ];
 
+    private const DEFAULT_MAX_PIXELS = 40_000_000;
+
+    private static int $maxPixels = self::DEFAULT_MAX_PIXELS;
+
     private string $sourcePath;
     private string $targetMime = 'image/jpeg';
     private int $quality = 90;
@@ -26,6 +30,20 @@ class ImageConvertor
     public function __construct(string $sourcePath)
     {
         $this->sourcePath = $sourcePath;
+    }
+
+    /**
+     * Ограничение на количество пикселей декодируемого изображения
+     * (защита от decompression bomb). По умолчанию 40 млн пикселей.
+     */
+    public static function setMaxPixels(int $maxPixels): void
+    {
+        self::$maxPixels = max(1, $maxPixels);
+    }
+
+    public static function getMaxPixels(): int
+    {
+        return self::$maxPixels;
     }
 
     public static function supportsSourceMime(string $mimeType): bool
@@ -86,6 +104,17 @@ class ImageConvertor
     private function loadSource(): \GdImage|false
     {
         if (!is_file($this->sourcePath)) {
+            return false;
+        }
+
+        $imageInfo = @getimagesize($this->sourcePath);
+        if ($imageInfo === false) {
+            return false;
+        }
+
+        $width = (int)$imageInfo[0];
+        $height = (int)$imageInfo[1];
+        if ($width <= 0 || $height <= 0 || ($width * $height) > self::$maxPixels) {
             return false;
         }
 

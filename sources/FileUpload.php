@@ -155,7 +155,7 @@ class FileUpload
     public static function applyOption(string $name, mixed $value): void
     {
         match($name) {
-            'targetPath'        =>  self::$defaultConfig['targetPath'] = rtrim($value, '/') . '/',
+            'targetPath'        =>  self::$defaultConfig['targetPath'] = self::normalizeTargetPath((string)$value),
             'allowedMimeTypes'  =>  self::$defaultConfig['allowedMimeTypes'] = $value,
             'maxFileSize'       =>  self::$defaultConfig['maxFileSize'] = $value,
             'minFileSize'       =>  self::$defaultConfig['minFileSize'] = $value,
@@ -365,9 +365,19 @@ class FileUpload
 
     // ─── Fluent setters ──────────────────────────────────────────────────
 
+    private static function normalizeTargetPath(string $path): string
+    {
+        $path = trim($path);
+        if ($path === '') {
+            throw new InvalidArgumentException('targetPath must not be empty');
+        }
+
+        return rtrim($path, '/') . '/';
+    }
+
     public function setTargetPath(string $path): self
     {
-        $this->targetPath = rtrim($path, '/') . '/';
+        $this->targetPath = self::normalizeTargetPath($path);
         return $this;
     }
 

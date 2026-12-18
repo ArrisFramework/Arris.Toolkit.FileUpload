@@ -117,6 +117,26 @@ class ImageConvertorTest extends TestCase
         $this->assertFalse($result);
     }
 
+    public function testConvertRejectsImageOverMaxPixels(): void
+    {
+        $source = $this->tempDir . '/source.jpg';
+        $target = $this->tempDir . '/target.webp';
+        $this->createJpeg($source, 100, 100);
+
+        $previous = ImageConvertor::getMaxPixels();
+        ImageConvertor::setMaxPixels(100);
+        try {
+            $result = (new ImageConvertor($source))
+                ->setTargetFormat('image/webp')
+                ->convert($target);
+        } finally {
+            ImageConvertor::setMaxPixels($previous);
+        }
+
+        $this->assertFalse($result);
+        $this->assertFileDoesNotExist($target);
+    }
+
     public function testConvertUnsupportedSourceFormat(): void
     {
         $source = $this->tempDir . '/source.txt';

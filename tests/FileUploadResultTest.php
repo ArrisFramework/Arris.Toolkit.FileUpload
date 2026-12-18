@@ -2,6 +2,8 @@
 
 namespace Arris\Toolkit\Tests;
 
+use Arris\Toolkit\FileUpload\ConversionStatus;
+use Arris\Toolkit\FileUpload\ErrorCode;
 use Arris\Toolkit\FileUploadResult;
 use PHPUnit\Framework\TestCase;
 
@@ -138,6 +140,44 @@ class FileUploadResultTest extends TestCase
 
         $this->assertStringContainsString("\n", $json);
         $this->assertStringContainsString('    ', $json);
+    }
+
+    public function testConversionFields(): void
+    {
+        $result = new FileUploadResult(
+            isSuccess: true,
+            stage: FileUploadResult::STAGE_PROCESSED,
+            mimeType: 'image/heic',
+            conversionStatus: ConversionStatus::DEFERRED,
+            conversionErrorCode: ErrorCode::CONVERSION_DEFERRED,
+        );
+
+        $this->assertSame(ConversionStatus::DEFERRED, $result->conversionStatus);
+        $this->assertSame(ErrorCode::CONVERSION_DEFERRED, $result->conversionErrorCode);
+
+        $array = $result->toArray();
+        $this->assertSame('deferred', $array['conversionStatus']);
+        $this->assertSame('conversion_deferred', $array['conversionErrorCode']);
+
+        $decoded = json_decode($result->toJson(), true);
+        $this->assertSame('deferred', $decoded['conversionStatus']);
+        $this->assertSame('conversion_deferred', $decoded['conversionErrorCode']);
+    }
+
+    public function testToJsonWithInvalidUtf8NameSubstitutes(): void
+    {
+        $result = new FileUploadResult(
+            isSuccess: true,
+            stage: FileUploadResult::STAGE_UPLOADED,
+            originalName: "bad\xB1name.jpg",
+        );
+
+        $json = $result->toJson();
+        $decoded = json_decode($json, true);
+
+        $this->assertIsString($json);
+        $this->assertIsArray($decoded);
+        $this->assertStringEndsWith('.jpg', $decoded['originalName']);
     }
 
     public function testToString(): void

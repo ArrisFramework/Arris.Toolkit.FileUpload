@@ -636,6 +636,14 @@ class FileUploadTest extends TestCase
         @unlink($targetDir);
     }
 
+    public function testSetTargetPathEmptyThrows(): void
+    {
+        $upload = FileUpload::fromFile([]);
+
+        $this->expectException(InvalidArgumentException::class);
+        $upload->setTargetPath('   ');
+    }
+
     public function testDefaultFilenameGeneratorUsesContentMime(): void
     {
         $upload = FileUpload::fromFile([

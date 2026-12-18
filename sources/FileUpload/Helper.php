@@ -66,21 +66,23 @@ class Helper
      */
     public static function getUploadLimits(string $applicationMaxSize = '64M'): array
     {
+        $postMax = self::getIniValue('post_max_size');
+        $uploadMax = self::getIniValue('upload_max_filesize');
+        $configMax = self::returnBytes($applicationMaxSize);
+
+        // 0 в php.ini означает «без ограничения».
+        $effectivePost = $postMax > 0 ? $postMax : PHP_INT_MAX;
+        $effectiveUpload = $uploadMax > 0 ? $uploadMax : PHP_INT_MAX;
+        $effectiveConfig = $configMax > 0 ? $configMax : PHP_INT_MAX;
+
         $limits = [
-            'POST_MAX_SIZE'   => self::getIniValue('post_max_size'),
-            'UPLOAD_MAX_SIZE' => self::getIniValue('upload_max_filesize'),
-            'CONFIG_MAX_SIZE' => self::returnBytes($applicationMaxSize),
+            'POST_MAX_SIZE'   => $postMax,
+            'UPLOAD_MAX_SIZE' => $uploadMax,
+            'CONFIG_MAX_SIZE' => $configMax,
+            'REAL_MAX_SIZE'   => min($effectivePost, $effectiveUpload, $effectiveConfig),
+            'IS_WRONG_SIZE'   => ($configMax > 0 && $configMax > min($effectivePost, $effectiveUpload))
+                || ($effectivePost < $effectiveUpload),
         ];
-
-        $limits['REAL_MAX_SIZE'] = min(
-            $limits['POST_MAX_SIZE'],
-            $limits['UPLOAD_MAX_SIZE'],
-            $limits['CONFIG_MAX_SIZE']
-        );
-
-        $limits['IS_WRONG_SIZE']
-            = ($limits['CONFIG_MAX_SIZE'] > min($limits['POST_MAX_SIZE'], $limits['UPLOAD_MAX_SIZE']))
-            || ($limits['POST_MAX_SIZE'] < $limits['UPLOAD_MAX_SIZE']);
 
         return $limits;
     }
