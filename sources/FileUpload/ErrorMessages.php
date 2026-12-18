@@ -40,6 +40,8 @@ class ErrorMessages
             'target_dir_create_failed'  => 'Не удалось создать директорию для сохранения файла',
             'file_move_failed'          => 'Не удалось переместить загруженный файл',
             'conversion_failed'         => 'Не удалось конвертировать файл',
+            'conversion_deferred'       => 'Конвертация отложена',
+            'conversion_unsupported'    => 'Конвертация для этого типа файла не поддерживается',
 
             // Исключение
             'exception' => 'Исключение: {message}',
@@ -70,6 +72,8 @@ class ErrorMessages
             'target_dir_create_failed'  => 'Failed to create target directory',
             'file_move_failed'          => 'Failed to move uploaded file',
             'conversion_failed'         => 'Failed to convert file',
+            'conversion_deferred'       => 'Conversion deferred',
+            'conversion_unsupported'    => 'Conversion is not supported for this file type',
 
             // Exception
             'exception' => 'Exception: {message}',

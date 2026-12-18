@@ -4,34 +4,48 @@ namespace Arris\Toolkit\FileUpload;
 
 class ImageConvertor
 {
-    private string $sourcePath;
-    private string $targetMime = 'image/jpeg';
-    private int $quality = 90;
+    public const SUPPORTED_SOURCE_MIME_TYPES = [
+        'image/jpeg',
+        'image/png',
+        'image/gif',
+        'image/webp',
+        'image/bmp',
+    ];
 
-    private static array $supportedMimeTypes = [
+    public const SUPPORTED_TARGET_MIME_TYPES = [
         'image/jpeg',
         'image/png',
         'image/gif',
         'image/webp',
     ];
 
-    private static array $sourceMimeLoaders = [
-        'image/jpeg'    => 'imagecreatefromjpeg',
-        'image/jpg'     => 'imagecreatefromjpeg',
-        'image/png'     => 'imagecreatefrompng',
-        'image/gif'     => 'imagecreatefromgif',
-        'image/webp'    => 'imagecreatefromwebp',
-        'image/x-ms-bmp'=> 'imagecreatefrombmp',
-    ];
+    private string $sourcePath;
+    private string $targetMime = 'image/jpeg';
+    private int $quality = 90;
 
     public function __construct(string $sourcePath)
     {
         $this->sourcePath = $sourcePath;
     }
 
+    public static function supportsSourceMime(string $mimeType): bool
+    {
+        return in_array(MimeMap::normalize($mimeType), self::SUPPORTED_SOURCE_MIME_TYPES, true);
+    }
+
+    public static function supportsTargetMime(string $mimeType): bool
+    {
+        return in_array(MimeMap::normalize($mimeType), self::SUPPORTED_TARGET_MIME_TYPES, true);
+    }
+
+    public static function supportsConversion(string $sourceMimeType, string $targetMimeType): bool
+    {
+        return self::supportsSourceMime($sourceMimeType) && self::supportsTargetMime($targetMimeType);
+    }
+
     public function setTargetFormat(string $mimeType): self
     {
-        $this->targetMime = $mimeType;
+        $this->targetMime = MimeMap::normalize($mimeType);
         return $this;
     }
 
@@ -75,16 +89,16 @@ class ImageConvertor
             return false;
         }
 
-        $sourceMime = mime_content_type($this->sourcePath);
+        $detected = @mime_content_type($this->sourcePath);
+        $sourceMime = $detected !== false ? MimeMap::normalize($detected) : '';
 
         return match ($sourceMime) {
-            'image/jpeg',
-            'image/jpg'     => imagecreatefromjpeg($this->sourcePath),
-            'image/png'     => imagecreatefrompng($this->sourcePath),
-            'image/gif'     => imagecreatefromgif($this->sourcePath),
-            'image/webp'    => imagecreatefromwebp($this->sourcePath),
-            'image/x-ms-bmp'=> imagecreatefrombmp($this->sourcePath),
-            default         => false,
+            'image/jpeg' => imagecreatefromjpeg($this->sourcePath),
+            'image/png'  => imagecreatefrompng($this->sourcePath),
+            'image/gif'  => imagecreatefromgif($this->sourcePath),
+            'image/webp' => imagecreatefromwebp($this->sourcePath),
+            'image/bmp'  => imagecreatefrombmp($this->sourcePath),
+            default      => false,
         };
     }
 
@@ -102,8 +116,7 @@ class ImageConvertor
     private function saveTarget(\GdImage $image, string $targetPath): bool
     {
         return match ($this->targetMime) {
-            'image/jpeg',
-            'image/jpg'  => imagejpeg($image, $targetPath, $this->quality),
+            'image/jpeg' => imagejpeg($image, $targetPath, $this->quality),
             'image/png'  => imagepng($image, $targetPath, $this->pngCompression()),
             'image/gif'  => imagegif($image, $targetPath),
             'image/webp' => imagewebp($image, $targetPath, $this->quality),

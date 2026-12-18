@@ -30,6 +30,8 @@ enum ErrorCode: string
     case TARGET_DIR_CREATE_FAILED = 'target_dir_create_failed';
     case FILE_MOVE_FAILED = 'file_move_failed';
     case CONVERSION_FAILED = 'conversion_failed';
+    case CONVERSION_DEFERRED = 'conversion_deferred';
+    case CONVERSION_UNSUPPORTED = 'conversion_unsupported';
 
     // Исключение
     case EXCEPTION = 'exception';

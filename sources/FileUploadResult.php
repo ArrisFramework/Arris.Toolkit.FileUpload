@@ -2,6 +2,9 @@
 
 namespace Arris\Toolkit;
 
+use Arris\Toolkit\FileUpload\ConversionStatus;
+use Arris\Toolkit\FileUpload\ErrorCode;
+
 /**
  * @property-read bool        $isSuccess     Успешность операции
  * @property-read string|null $stage         Этап: 'uploaded' (проверка is_uploaded_file) или 'processed' (файл перемещён в storage)
@@ -19,6 +22,8 @@ namespace Arris\Toolkit;
  * @property-read int|null    $height        Высота файла (для image/*)
  * @property-read string|null $tmpName       Временный путь (tmp_name) исходного файла; доступен на стадии uploaded
  * @property-read string|null $relativePath  Путь, как его передал клиент ($_FILES[*]['full_path']); для обычной загрузки = originalName
+ * @property-read ConversionStatus|null $conversionStatus Статус конвертации
+ * @property-read ErrorCode|null $conversionErrorCode Код причины, почему конвертация не выполнена
  */
 class FileUploadResult
 {
@@ -59,7 +64,9 @@ class FileUploadResult
         public readonly ?int $width = null,
         public readonly ?int $height = null,
         public readonly ?string $tmpName = null,
-        public readonly ?string $relativePath = null
+        public readonly ?string $relativePath = null,
+        public readonly ?ConversionStatus $conversionStatus = null,
+        public readonly ?ErrorCode $conversionErrorCode = null,
     ) {}
 
     public function toJson(bool $pretty = false): string
@@ -80,10 +87,12 @@ class FileUploadResult
             'width' => $this->width,
             'height' => $this->height,
             'tmpName' => $this->tmpName,
-            'relativePath' => $this->relativePath
+            'relativePath' => $this->relativePath,
+            'conversionStatus' => $this->conversionStatus?->value,
+            'conversionErrorCode' => $this->conversionErrorCode?->value,
         ];
 
-        $flags = JSON_UNESCAPED_UNICODE;
+        $flags = JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
         if ($pretty) {
             $flags |= JSON_PRETTY_PRINT;
         }
@@ -109,7 +118,9 @@ class FileUploadResult
             'width' => $this->width,
             'height' => $this->height,
             'tmpName' => $this->tmpName,
-            'relativePath' => $this->relativePath
+            'relativePath' => $this->relativePath,
+            'conversionStatus' => $this->conversionStatus?->value,
+            'conversionErrorCode' => $this->conversionErrorCode?->value,
         ];
     }
 
