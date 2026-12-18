@@ -12,7 +12,7 @@ Technical reference for the agent. Work with this package without digging throug
 ## Overview
 
 - Repository: `/var/www.arris/Arris.Toolkit.FileUpload/`
-- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.10` (from git commit messages; no `version` field in composer.json, **no git tags**).
+- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.11` (from git commit messages; no `version` field in composer.json, **no git tags**).
 - Purpose: HTTP file upload library with two-phase API (`uploaded()` → `process()`), built-in + custom validation, content-MIME-driven default filenames, GD image conversion with pluggable converter / deferred conversion, a backed-enum error-code system with an i18n translator, and an `ffprobe` media metadata wrapper.
 - MIT license, `type: library`, PHP `^8.2`. Extensions: ext-fileinfo (required); ext-gd is `suggest` (needed for built-in conversion; tests skip if absent).
 
@@ -44,10 +44,12 @@ sources/
     MediaProbe.php                # ffprobe wrapper (proc_open, timeout), returns MediaProbeResult|false
     MediaProbeResult.php          # immutable readonly value-object of probe
     MimeMap.php                   # compact MIME canonicalization / MIME→extension map (unknown→bin)
+    TempWorkspace.php             # owned temp dir 0700 for uploaded source; preserve/auto-cleanup
 tests/
-  FileUploadTest.php              # 41 tests (main class)
-  ConversionTest.php              # 9 tests (conversion DTOs / custom converter / idempotency / retry)
-  HttpUploadIntegrationTest.php   # 14 tests (real HTTP upload via php -S; skips if no gd/curl)
+  FileUploadTest.php              # 42 tests (main class)
+  ConversionTest.php              # 13 tests (conversion DTOs / custom converter / idempotency / retry / workspace / processCopy)
+  HttpUploadIntegrationTest.php   # 17 tests (real HTTP upload via php -S; skips if no gd/curl)
+  TempWorkspaceTest.php           # 4 tests (temp dir lifecycle/preserve)
   MimeMapTest.php                 # 5 tests
   FileUploadErrorMessagesTest.php # 15 tests (translator + i18n)
   FileUploadHelperTest.php        # 14 tests
@@ -56,6 +58,7 @@ tests/
   ImageConvertorTest.php          # 12 tests (skips if ext-gd missing)
   MediaProbeTest.php              # 9 tests (skips ffprobe-dependent if ffprobe missing)
   fixtures/upload_server.php      # router for HttpUploadIntegrationTest
+TODO_OWN_TEMP_DIRECTORY.md        # task doc for owned temp directory (implemented in 0.4.11)
 demo/
   index.php                       # web demo (front + backend in one file)
   uploads/                        # target dir for uploaded files
@@ -67,10 +70,13 @@ phpunit.xml                       # bootstrap=vendor/autoload.php, testsuite tes
 ### `Arris\Toolkit\FileUpload` (main entry)
 
 Two-phase flow:
-- `uploaded(): FileUploadResult` — checks PHP upload error FIRST (`UPLOAD_ERR_*` mapped to matching `ErrorCode`), then `is_uploaded_file()`, then full validation (MIME normalized via `MimeMap`, actual `filesize(tmp_name)`, custom validators receive a copy of the file array with `size` = actual disk size). Caches every outcome (success/failure) in `$uploadedResult`; fills `lastError` on failures; success sets `$validated = true`. Returns stage=`uploaded`, fills `mimeType` (normalized)/`size` (actual `filesize`)/`width`/`height`/`tmpName`/`relativePath`/`extension` (from actual MIME via `MimeMap`).
-- `process(): FileUploadResult` — idempotent: if `$isProcessed` set, returns cached `$processedResult`; resets `errorStack` on each fresh attempt (except replaying a cached failed `uploaded()`/`validate()`). Obtains source via private `ensureUploadedResult()` (replays cached `uploaded()` result including failure; if only `validate()` ran — success descriptor or cached failure; otherwise runs `uploaded()`), creates `targetPath` dir if needed (`mkdir` race-safe check), generates filename, resolves conversion (default converter / custom callback / deferred list), stages upload via `move_uploaded_file()` to `.upload_<random>.tmp` in target dir, publishes atomically with `link()` (fallback `rename()`) without overwrite via `publishFile()`. Default generator gets `_N` suffix on collision; custom generator returns `FILE_MOVE_FAILED` on existing name (never overwrites). Sets `$isProcessed=true` + caches result on success. Returns stage=`processed` with `savedName`/`path`/`fullPath`/`radix`/`extension`/`conversionStatus`/`conversionErrorCode`.
+- `uploaded(): FileUploadResult` — checks PHP upload error FIRST (`UPLOAD_ERR_*` mapped to matching `ErrorCode`), then `is_uploaded_file()`, then full validation (MIME normalized via `MimeMap`, actual `filesize(tmp_name)`, custom validators receive a copy of the file array with `size` = actual disk size). Caches every outcome (success/failure) in `$uploadedResult`; fills `lastError` on failures; success sets `$validated = true`. Returns stage=`uploaded`, fills `mimeType` (normalized)/`size` (actual `filesize`)/`width`/`height`/`tmpName`/`relativePath`/`extension` (from actual MIME via `MimeMap`). Starts with `cleanup()` (old workspace deleted).
+- `process(): FileUploadResult` — idempotent: if `$isProcessed` set, returns cached `$processedResult`; resets `errorStack` on each fresh attempt (except replaying a cached failed `uploaded()`/`validate()`). Obtains source via private `ensureUploadedResult()` (replays cached `uploaded()` result including failure; if only `validate()` ran — success descriptor or cached failure; otherwise runs `uploaded()`), checks/creates `targetPath`, lazily moves source into `TempWorkspace` via `prepareWorkspaceSource()` (from then `uploadedResult->tmpName` = workspace copy; generator/converter receive workspace path), generates filename, resolves conversion (default converter / custom callback / deferred list), stages copy from workspace to `.upload_<random>.tmp` in target dir, publishes atomically with `link()` (fallback `rename()`) without overwrite via `publishFile($targetPath, ...)`. Default generator gets `_N` suffix; custom generator returns `FILE_MOVE_FAILED` on existing name (never overwrites). Sets `$isProcessed=true` + caches result on success. Returns stage=`processed`.
+- `processCopy(?string $filename = null, ?string $targetMimeType = null, ?int $quality = null, ?string $targetPath = null, ?bool $force = null): FileUploadResult` — additional output/preview from same workspace source; does not set `$isProcessed` or mutate instance config/primary result; `filename=null` uses current generator, explicit filename used as-is with no suffix (collision → `FILE_MOVE_FAILED`); quality clamped; local `targetPath` normalized/created; honors `throwExceptions` on failure.
+- `preserveTempFile(bool $preserve = true): self` — option `preserveTempFile` (default false) settable via `setDefaultConfig()`/`applyOption()` and per-instance setter/config; disables auto-delete of workspace, manual delete via `cleanup()`.
+- `cleanup(): void` — deletes workspace + source copy, nulls `getTempPath()`; `getTempPath(): ?string` — path to workspace source or null before first processing/after cleanup.
 - `is_uploaded(): FileUploadResult` — alias of `uploaded()`.
-- `isProcessed(): bool` / `is_processed(): bool` — processed success flag; `withFile()` resets caches, `validated`/`validationFailed`, `$isProcessed`/`$processedResult`.
+- `isProcessed(): bool` / `is_processed(): bool` — processed success flag; `withFile()` resets caches, `validated`/`validationFailed`, `$isProcessed`/`$processedResult`, detaches workspace (original keeps its own).
 
 Conversion behavior (`process()`):
 - request when `targetMimeType` differs from normalized source MIME (or `force=true`); same MIME & !force → no converter call (`conversionStatus=not_requested`; extension still comes from content MIME via default generator).
@@ -78,8 +84,8 @@ Conversion behavior (`process()`):
 - custom `conversionCallback` **replaces** built-in `ImageConvertor` completely (no fallback). Called with `ConversionRequest(source, targetMimeType, quality, targetTempPath, force)` and must return `ConversionResult(mimeType, extension, ?ErrorCode)`. `ConversionResult::applied()` = success; `::deferred($source)` = original mime/ext + `CONVERSION_DEFERRED`; `::failed($source, $code)` = original mime/ext + code.
 - built-in supports source JPEG/PNG/GIF/WebP/BMP → target JPEG/PNG/GIF/WebP (GD); unsupported pair → `ConversionResult::failed(..., CONVERSION_UNSUPPORTED)`.
 - any conversion error/defer is a **soft** error: original uploaded file is saved under returned old mime/extension; upload result `isSuccess=true`, `errors=[]`, status/code exposed in `conversionStatus` / `conversionErrorCode`. Converter exceptions are caught and become `failed` with `CONVERSION_FAILED`; no fallback.
-- conversion reads source `tmp_name` directly into unique temp file in `targetPath` (`.upload_<random>.tmp`), publishes via `publishFile()` (`link()` atomic no-overwrite, fallback `rename()`), temp cleanup on failure; on deferred/failed path original `tmp_name` is moved via `move_uploaded_file()` to a staged `.upload_<random>.tmp` and published the same way. Conversion failure/defer is a soft upload error.
-- `ConversionRequest.quality` is clamped 0..100 in FileUpload config/setter and in `ImageConvertor::setQuality()`.
+- conversion reads workspace source (`source->tmpName`) into unique temp file in `targetPath` (`.upload_<random>.tmp`), publishes via `publishFile($targetPath, ...)` (`link()` atomic no-overwrite, fallback `rename()`); on deferred/failed or no-conversion path workspace source is copied to a staged `.upload_<random>.tmp` and published the same way. Conversion failure/defer is a soft upload error.
+- `ConversionRequest.quality` is clamped 0..100 in FileUpload config/setter/processCopy and in `ImageConvertor::setQuality()`; `ConversionRequest.force` comes from per-call/instance setting.
 
 `filenameGenerator` is a callable receiving ONE argument — the source `FileUploadResult` (stage `uploaded`). Full mechanics — see «filenameGenerator — механизм» below.
 
@@ -88,13 +94,13 @@ Static:
 - `setDefaultConfig(array $config): void`
 - `applyOption(string $name, mixed $value): void` — throws `InvalidArgumentException` on unknown option.
 
-Fluent setters (return `self`): `setTargetPath(string)` (empty/whitespace throws `InvalidArgumentException`), `allowMimeTypes(array)`, `setMaxFileSize(int)` (0 → PHP_INT_MAX; negative/invalid → `upload_max_filesize` from php.ini, or PHP_INT_MAX if ini=0), `setMinFileSize(int)`, `addValidator(callable)`, `setFilenameGenerator(callable)`, `throwExceptions(bool)`, `setLocale(string)`, `setTargetMimeType(string $mime, int $quality = 90, bool $force = false)`, `setConversionCallback(callable)`, `setDeferredConversionMimeTypes(array)`.
+Fluent setters (return `self`): `setTargetPath(string)` (empty/whitespace throws `InvalidArgumentException`), `allowMimeTypes(array)`, `setMaxFileSize(int)` (0 → PHP_INT_MAX; negative/invalid → `upload_max_filesize` from php.ini, or PHP_INT_MAX if ini=0), `setMinFileSize(int)`, `addValidator(callable)`, `setFilenameGenerator(callable)`, `throwExceptions(bool)`, `setLocale(string)`, `setTargetMimeType(string $mime, int $quality = 90, bool $force = false)`, `setConversionCallback(callable)`, `setDeferredConversionMimeTypes(array)`, `preserveTempFile(bool $preserve = true)`.
 
 Validation: `validate(): bool`. Preconditions fail-fast (no file → `FILE_NOT_SET`, PHP upload error → `UPLOAD_ERR_*` first, then not uploaded → `NOT_UPLOADED`), then collect-all (MIME normalized → min size → max size → custom validators). Sets `$validated = true` on success, `$validationFailed = true` on failure; `process()` after failed `validate()`/`uploaded()` does not rerun validators. Custom validator receives a copy of `$_FILES` entry with `size` replaced by actual disk size; returns `true` / `false` / `string`; exceptions are caught into `ErrorCode::EXCEPTION` and fail validation (no exception escapes `validate()`/`uploaded()`). Size uses actual `filesize(tmp_name)` when available.
 
-Accessors: `getErrors(): array` (resolved strings), `getErrorStack(): array` (raw `['code'=>ErrorCode,'params'=>[...]]`), `getFile(): array`, `getFileIndex(): ?int`, `withFile(array, ?int): self` (clone, resets `validated`/`validationFailed`/`errorStack`/`uploadedResult`/`detectedMimeType`/`isProcessed`/`processedResult`).
+Accessors: `getErrors(): array` (resolved strings), `getErrorStack(): array` (raw `['code'=>ErrorCode,'params'=>[...]]`), `getFile(): array`, `getFileIndex(): ?int`, `getTempPath(): ?string`, `isProcessed(): bool`, `is_processed(): bool`, `cleanup(): void`, `withFile(array, ?int): self` (clone, resets `validated`/`validationFailed`/`errorStack`/`uploadedResult`/`detectedMimeType`/`isProcessed`/`processedResult`, detaches workspace).
 
-Options (`validOptions` / `applyOption` / `setDefaultConfig`): `targetPath`, `allowedMimeTypes`, `maxFileSize` (normalized/fallback), `minFileSize`, `filenameGenerator`, `throwExceptions`, `validators`, `targetMimeType`, `targetImageQuality` (clamped 0..100), `locale`, `conversionCallback`, `deferredConversionMimeTypes`. Default locale is `'ru'`. `setDefaultConfig` is additive (calls once at startup).
+Options (`validOptions` / `applyOption` / `setDefaultConfig`): `targetPath`, `allowedMimeTypes`, `maxFileSize` (normalized/fallback), `minFileSize`, `filenameGenerator`, `throwExceptions`, `validators`, `targetMimeType`, `targetImageQuality` (clamped 0..100), `locale`, `conversionCallback`, `deferredConversionMimeTypes`, `preserveTempFile` (bool, default false; instance value overrides default). Default locale is `'ru'`. `setDefaultConfig` is additive (calls once at startup).
 
 `process()` catches `\Throwable` around internal processing (not around final throw), builds failure result without throwing inside catch; if `throwExceptions=true`, throws one `FileUploadException` at exit with resolved errors and previous exception (no double wrap/duplicate EXCEPTION entry). In silent mode returns failed `FileUploadResult`.
 
@@ -161,6 +167,10 @@ Constructor takes `string $sourcePath`. Fluent: `setTargetFormat(string $mime): 
 
 Supported source MIME (via `mime_content_type`, normalized): `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/bmp` (includes `image/jpg`/`image/x-ms-bmp` aliases). Target: `image/jpeg`, `image/png`, `image/gif`, `image/webp`. Alpha channel preserved for PNG/GIF output. Every decode/encode call is guarded by `function_exists()` and `@` warnings suppressed; `supportsSourceMime()`/`supportsTargetMime()` also check runtime function availability. Returns `false` (not exceptions) if GD missing/without needed function, source not a file, pixel limit exceeded, or unsupported format. Limitations documented in README «Возможные ошибки»: animated GIF only first frame, EXIF orientation not applied, 40M pixel default can take ~160 MB memory and hit `memory_limit` as fatal.
 
+### `Arris\Toolkit\FileUpload\TempWorkspace`
+
+Internal owned temp directory: unique `sys_get_temp_dir()/arris_upload_<random>` with mode `0700`, static shutdown registry. Methods: `directory(): string`, `sourcePath(): ?string`, `moveUploadedFile(string $uploadedPath, string $extension = 'bin'): string` (uses `move_uploaded_file()` for real uploads; fallback `rename()`/`copy()` for already-validated non-uploaded sources such as CLI tests; stores as `source_<random>.<sanitized-ext>`, chmod 0600), `preserve(bool $preserve = true): void` (`isPreserved(): bool`), `delete(): void`. Auto-deletes in `__destruct()` and via `register_shutdown_function()` unless preserved; preserved directory persists until manual `delete()` (`FileUpload::cleanup()`).
+
 ### `Arris\Toolkit\FileUpload\MediaProbe` + `MediaProbeResult`
 
 `MediaProbe::probe(string $filepath, float $timeout = 10.0): MediaProbeResult|false` — runs `ffprobe -v quiet -print_format json -show_format -show_streams <realpath>` via `proc_open` with argument array (`bypass_shell`, no shell/escapeshellarg needed), absolute path via `realpath()` (prevents leading-dash option injection), timeout with `proc_terminate`, output cap 10 MB. Returns `false` on missing file / non-zero exit / malformed JSON / timeout (catches `JsonException`, never throws). Checks `function_exists('proc_open')` first (disabled proc_open → false). Requires `ffprobe` binary in PATH; documented in README «Возможные ошибки».
@@ -179,7 +189,7 @@ vendor/bin/phpunit                      # or: make test, or: composer test
 vendor/bin/phpunit --testdox
 ```
 
-Current status: **132 tests, 568 assertions — all pass** (PHPUnit 10.5.64, PHP 8.2.30; also verified on PHP 8.4.28 with GD+ffprobe in Docker: same suite). Per file: FileUpload 41, Conversion 9, HttpUploadIntegration 14, MimeMap 5, FileUploadErrorMessages 15, FileUploadHelper 14, FileUploadResult 9, FileUploadException 4, ImageConvertor 12, MediaProbe 9. ImageConvertor/HTTP tests skip if ext-gd missing; HTTP tests also skip without ext-curl; MediaProbe ffprobe tests skip if ffprobe missing. `HttpUploadIntegrationTest` spawns `php -S` on a local port with `tests/fixtures/upload_server.php` and uploads real files via curl (tests full `process()` success/deferred/failed/mismatch paths, fixed-generator collision, actual size, no revalidation after failed uploaded/validate).
+Current status: **144 tests, 654 assertions — all pass** (PHPUnit 10.5.64, PHP 8.2.30; also verified on PHP 8.4.28 with GD+ffprobe in Docker: same suite). Per file: FileUpload 42, Conversion 13, HttpUploadIntegration 17, TempWorkspace 4, MimeMap 5, FileUploadErrorMessages 15, FileUploadHelper 14, FileUploadResult 9, FileUploadException 4, ImageConvertor 12, MediaProbe 9. ImageConvertor/HTTP tests skip if ext-gd missing; HTTP tests also skip without ext-curl; MediaProbe ffprobe tests skip if ffprobe missing. `HttpUploadIntegrationTest` spawns `php -S` on a local port with `tests/fixtures/upload_server.php` and uploads real files via curl (tests full `process()` success/deferred/failed/mismatch paths, fixed-generator collision, actual size, no revalidation after failed uploaded/validate, processCopy, temp auto-cleanup/preserve).
 
 ## Wiring into a project
 
@@ -196,6 +206,16 @@ Current status: **132 tests, 568 assertions — all pass** (PHPUnit 10.5.64, PHP
 ---
 
 ## History (changelog)
+
+### 0.4.11 — own temp workspace, preserveTempFile/cleanup, processCopy
+
+- Added internal `TempWorkspace` (no dependency): unique `sys_get_temp_dir()/arris_upload_*` dir mode 0700; moves uploaded source once into safe `source_<random>.<ext>` (move_uploaded_file for real uploads; rename/copy fallback for already-validated CLI sources); auto-deletes via `__destruct()` + static `register_shutdown_function()` unless preserved; `preserve()`/`isPreserved()`/`delete()`, recursive cleanup.
+- `FileUpload` now lazily moves source into workspace in `prepareWorkspaceSource()` before first `process()`/`processCopy()`; `uploadedResult->tmpName` (generator/converter source) becomes workspace path; `getTempPath()` returns it; `uploaded()`/`validate()` start with `cleanup()`; `withFile()` detaches workspace from clone; `cleanup()` deletes workspace manually.
+- `preserveTempFile(bool $preserve = true)` fluent setter + option `preserveTempFile` in `validOptions`/`setDefaultConfig()`/`applyOption()`/constructor config (default false, instance overrides global); disables auto-delete; deletion only via `cleanup()`.
+- Added `processCopy(?filename, ?targetMimeType, ?quality, ?targetPath, ?force): FileUploadResult`: additional files/previews from same workspace source, does not set `isProcessed` or mutate primary result/config; explicit filename uses exact name (collision `FILE_MOVE_FAILED` no overwrite), null filename uses current generator; per-call quality clamped and targetPath normalized; shares `processOutput()` pipeline with `publishFile($targetPath, ...)` (fixed custom targetPath publication), full `throwExceptions` handling.
+- Refactored `processInternal()` into source preparation + shared `processOutput()`; conversion reads workspace source; non-conversion/deferred/failed outputs copy workspace source to staged `.upload_*.tmp`; `stageUploadedFile()` replaced by `stageSourceFile()`; `generateFilename()` accepts optional targetPath for collision checks; `runConversion()`/`convertWithBuiltin()` take quality/force per call.
+- Docs: README sections on working temp dir, `preserveTempFile()`/`cleanup()`, `getTempPath()`, `processCopy()` previews, updated options/possible errors (`preserveTempFile` cleanup responsibility, SIGKILL/fatal caveat); `TODO_OWN_TEMP_DIRECTORY.md` marked implemented; AGENTS updated.
+- Tests: 132/568 → 144/654 (+ConversionTest 13, FileUploadTest 42, HTTP 17, TempWorkspaceTest 4): temp dir mode/lifecycle/destruct/delete/missing file, auto-cleanup + getTempPath, preserve survives destruct/request, cleanup deletes preserved workspace, processCopy primary+extra outputs/custom targetPath/collision/idempotency, preserve option default config/override/applyOption, HTTP processCopy + temp auto/preserve scenarios.
 
 ### 0.4.10 — production-readiness fixes
 
@@ -280,4 +300,4 @@ The previous AGENTS.md was an untracked draft (never committed; identical copy i
 
 ### Package history (from git commits, 0.0.1 → 0.3.0)
 
-`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` → `0.4.9` → `0.4.10` (HEAD). Initial commit is pre-0.0.1.
+`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` → `0.4.9` → `0.4.10` → `0.4.11` (HEAD). Initial commit is pre-0.0.1.

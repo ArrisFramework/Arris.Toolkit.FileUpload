@@ -465,7 +465,8 @@ class FileUploadTest extends TestCase
             'size' => 100,
         ]);
 
-        $upload->setTargetPath('/tmp/upload_test_dir_' . getmypid());
+        $targetDir = '/tmp/upload_test_dir_' . getmypid();
+        $upload->setTargetPath($targetDir);
 
         $reflection = new \ReflectionClass($upload);
         $prop = $reflection->getProperty('validated');
@@ -477,10 +478,9 @@ class FileUploadTest extends TestCase
         // process() should skip validate() and go straight to file operations
         $result = $upload->process();
 
-        // move_uploaded_file() откажет (файл не загружен через HTTP),
-        // но ошибки валидации быть не должно
-        $this->assertFalse($result->isSuccess);
-        $this->assertNotEmpty($result->errors);
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
+        $this->assertSame([], $result->errors);
+        $this->assertFileExists($result->fullPath);
 
         foreach ($result->errors as $error) {
             $this->assertStringNotContainsString('Файл не был загружен', $error);
@@ -488,8 +488,10 @@ class FileUploadTest extends TestCase
             $this->assertStringNotContainsString('Файл слишком большой', $error);
         }
 
+        $upload->cleanup();
+        @unlink($result->fullPath);
         @unlink($tmpFile);
-        @rmdir('/tmp/upload_test_dir_' . getmypid());
+        @rmdir($targetDir);
     }
 
     public function testProcessRunsValidationWhenNotValidated(): void
@@ -611,30 +613,26 @@ class FileUploadTest extends TestCase
 
         $result = $upload->process();
 
-        // move_uploaded_file() will reject (non-HTTP upload) → FILE_MOVE_FAILED
-        $this->assertFalse($result->isSuccess);
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
 
-        // But the generator was called with a valid source descriptor
+        // Генератор был вызван с дескриптором источника (tmpName — рабочая копия)
         $this->assertInstanceOf(FileUploadResult::class, $capturedSource);
         $this->assertTrue($capturedSource->isSuccess);
         $this->assertSame('uploaded', $capturedSource->stage);
         $this->assertSame('photo.png', $capturedSource->originalName);
         $this->assertSame('image/jpeg', $capturedSource->mimeType);
-        $this->assertSame($tmpFile, $capturedSource->tmpName);
+        $this->assertNotSame($tmpFile, $capturedSource->tmpName);
+        $this->assertFileExists($capturedSource->tmpName);
         $this->assertSame('photo.png', $capturedSource->relativePath);
         $this->assertSame('jpg', $capturedSource->extension);
         $this->assertIsInt($capturedSource->width);
         $this->assertIsInt($capturedSource->height);
+        $this->assertSame([], $result->errors);
 
-        // No validation errors — only file-move error
-        foreach ($result->errors as $error) {
-            $this->assertStringNotContainsString('Файл не был загружен', $error);
-            $this->assertStringNotContainsString('Недопустимый тип', $error);
-            $this->assertStringNotContainsString('Файл слишком большой', $error);
-        }
-
+        $upload->cleanup();
+        @unlink($result->fullPath);
         @unlink($tmpFile);
-        @unlink($targetDir);
+        @rmdir($targetDir);
     }
 
     public function testSetTargetPathEmptyThrows(): void
@@ -846,5 +844,25 @@ class FileUploadTest extends TestCase
 
         $low = new FileUpload($file, null, ['targetImageQuality' => -10]);
         $this->assertSame(0, $prop->getValue($low));
+    }
+
+    public function testPreserveTempFileOptionFromDefaultConfigAndInstanceOverride(): void
+    {
+        $reflection = new \ReflectionClass(FileUpload::class);
+        $prop = $reflection->getProperty('preserveTempFile');
+        $prop->setAccessible(true);
+
+        FileUpload::setDefaultConfig(['preserveTempFile' => true]);
+        $fromDefault = FileUpload::fromFile([]);
+        $this->assertTrue($prop->getValue($fromDefault));
+
+        $overriddenInConfig = new FileUpload(null, null, ['preserveTempFile' => false]);
+        $this->assertFalse($prop->getValue($overriddenInConfig));
+
+        $overriddenBySetter = FileUpload::fromFile([])->preserveTempFile(false);
+        $this->assertFalse($prop->getValue($overriddenBySetter));
+
+        FileUpload::applyOption('preserveTempFile', false);
+        $this->assertFalse($prop->getValue(FileUpload::fromFile([])));
     }
 }

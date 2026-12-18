@@ -434,4 +434,86 @@ class HttpUploadIntegrationTest extends TestCase
         $this->assertFalse($data['processed']['isSuccess']);
         $this->assertStringContainsString('validator-failed', implode(' | ', $data['processed']['errors']));
     }
+
+    private function removeTree(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_dir($path) && !is_link($path)) {
+                $this->removeTree($path);
+            } else {
+                @unlink($path);
+            }
+        }
+        @rmdir($dir);
+    }
+
+    public function testProcessCopyCreatesAdditionalFileFromWorkspace(): void
+    {
+        $source = $this->createImageFile('jpeg', 'jpg');
+        try {
+            $data = $this->upload('process_copy', $source, 'photo.jpg', 'image/jpeg');
+        } finally {
+            @unlink($source);
+        }
+
+        $this->assertTrue($data['primary']['isSuccess'], json_encode($data['primary']['errors']));
+        $this->assertTrue($data['copy']['isSuccess'], json_encode($data['copy']['errors']));
+        $this->assertTrue($data['isProcessed']);
+        $this->assertSame('image/png', $data['primary']['mimeType']);
+        $this->assertSame('image/jpeg', $data['copy']['mimeType']);
+        $this->assertSame('thumb.jpg', $data['copy']['savedName']);
+        $this->assertFileExists($data['primary']['fullPath']);
+        $this->assertFileExists($data['copy']['fullPath']);
+        $this->assertNoTempFilesLeft();
+    }
+
+    public function testTempWorkspaceAutoDeletedAfterRequest(): void
+    {
+        $source = $this->createImageFile('jpeg', 'jpg');
+        try {
+            $data = $this->upload('temp_path_auto', $source, 'photo.jpg', 'image/jpeg');
+        } finally {
+            @unlink($source);
+        }
+
+        $this->assertTrue($data['result']['isSuccess'], json_encode($data['result']['errors']));
+        $this->assertNotEmpty($data['tempPath']);
+        $workspaceDir = dirname($data['tempPath']);
+
+        $deadline = microtime(true) + 1.0;
+        while (is_dir($workspaceDir) && microtime(true) < $deadline) {
+            usleep(20_000);
+        }
+
+        $this->assertDirectoryDoesNotExist($workspaceDir);
+        $this->assertNoTempFilesLeft();
+    }
+
+    public function testPreserveTempFileSurvivesRequestUntilCleanup(): void
+    {
+        $source = $this->createImageFile('jpeg', 'jpg');
+        try {
+            $data = $this->upload('temp_path_preserve', $source, 'photo.jpg', 'image/jpeg');
+        } finally {
+            @unlink($source);
+        }
+
+        $this->assertTrue($data['result']['isSuccess'], json_encode($data['result']['errors']));
+        $this->assertNotEmpty($data['tempPath']);
+        $workspaceDir = dirname($data['tempPath']);
+
+        $this->assertDirectoryExists($workspaceDir);
+        $this->assertFileExists($data['tempPath']);
+
+        $this->removeTree($workspaceDir);
+        $this->assertDirectoryDoesNotExist($workspaceDir);
+        $this->assertNoTempFilesLeft();
+    }
 }

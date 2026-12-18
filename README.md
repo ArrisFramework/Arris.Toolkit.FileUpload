@@ -88,6 +88,49 @@ if ($result->isSuccess) {
 }
 ```
 
+### Рабочий temp-каталог, `preserveTempFile()` и `cleanup()`
+
+Перед первой обработкой (`process()` или `processCopy()`) загруженный файл один раз переносится в собственный рабочий каталог библиотеки (`sys_get_temp_dir()/arris_upload_*`, права `0700`) под безопасным сгенерированным именем. Этот каталог становится исходником для всех операций над загрузкой; путь к нему можно получить через `$upload->getTempPath()` (до первой обработки — `null`).
+
+По умолчанию каталог удаляется автоматически при уничтожении объекта/завершении запроса. Если файл нужно сохранить (например, для отложенной обработки после `process()`), включите `preserveTempFile()` — автоудаление отключается, а удаление выполняется только вручную через `cleanup()`:
+
+```php
+$upload->preserveTempFile(true); // или глобально: FileUpload::setDefaultConfig(['preserveTempFile' => true])
+
+$result = $upload->process();
+$tempPath = $upload->getTempPath();
+
+// ... используем $tempPath ...
+
+$upload->cleanup(); // удаляет рабочий каталог и файл
+```
+
+Опция `preserveTempFile` работает как через `setDefaultConfig()`/`applyOption()`, так и на конкретном загрузчике (`$upload->preserveTempFile()` или конфиг конструктора); значение инстанса переопределяет глобальное.
+
+### `processCopy()` — дополнительные файлы/превью
+
+`processCopy()` сохраняет дополнительную копию (или конвертирует её) из того же рабочего исходника, не меняя основной результат `process()` и не выставляя `isProcessed()`:
+
+```php
+$primary = $upload->process();
+$thumb = $upload->processCopy('photo_thumb.jpg', 'image/jpeg', 80);
+$webp  = $upload->processCopy('photo.webp', 'image/webp', 85);
+```
+
+Сигнатура:
+
+```php
+processCopy(
+    ?string $filename = null,          // имя без пути; null — текущий генератор
+    ?string $targetMimeType = null,    // null — текущая настройка
+    ?int $quality = null,              // 0..100; null — текущая настройка
+    ?string $targetPath = null,        // null — текущий targetPath
+    ?bool $force = null                // null — текущая настройка
+): FileUploadResult
+```
+
+Явно указанное имя копии не санитизируется; при совпадении с существующим файлом возвращается `FILE_MOVE_FAILED` без перезаписи. После завершения работы с копиями вызовите `cleanup()`, если не нужен сохранённый temp-каталог.
+
 ## Конфигурация
 
 Настройки можно задать тремя способами: глобально через `setDefaultConfig()` / `applyOption()`, либо на конкретной загрузке через fluent-сеттеры. 
@@ -490,25 +533,23 @@ foreach ($photoKeys as $photoId) {
 
 ## Несколько файлов из одной загрузки (превью)
 
-`process()` сохраняет **один** файл и после успеха помечает инстанс как обработанный (`isProcessed() === true`), поэтому повторный `process()` на том же инстансе ничего нового не создаст.
+`process()` сохраняет **один** основной файл и после успеха помечает инстанс как обработанный (`isProcessed() === true`), поэтому повторный `process()` на том же инстансе вернёт тот же результат.
 
-Если из одной загрузки нужно получить несколько файлов (например, превью разных размеров):
-
-- **внутри `setConversionCallback()`** — колбэк получает `$request->source->tmpName` (исходный временный файл ещё доступен) и может записать сколько угодно дополнительных файлов через `ImageConvertor`, а в `$request->targetTempPath` записать основной результат и вернуть `ConversionResult::applied(...)`;
-- **после `process()`** — используйте `$result->fullPath` как готовый исходник для `ImageConvertor`/других инструментов: основной файл уже сохранён, временный исходник больше не нужен.
-
-Не создавайте несколько экземпляров `FileUpload` от одного и того же `$_FILES`: первый успешный `process()` перемещает/потребляет временный файл загрузки.
+Исходник хранится в рабочем temp-каталоге до очистки, поэтому для дополнительных копий используйте `processCopy()`:
 
 ```php
-$result = $upload->process();
+$primary = $upload->process();
 
-if ($result->isSuccess) {
-    (new ImageConvertor($result->fullPath))
-        ->setTargetFormat('image/jpeg')
-        ->setQuality(80)
-        ->convert($result->path . $result->radix . '_thumb.jpg');
+if ($primary->isSuccess) {
+    $preview = $upload->processCopy('photo_thumb.jpg', 'image/jpeg', 80);
+    $small   = $upload->processCopy('photo_small.jpg', 'image/jpeg', 60, '/var/www/uploads/thumbs/');
 }
+
+// при необходимости удалить temp-исходник вручную:
+$upload->cleanup();
 ```
+
+Также можно использовать `getTempPath()` как исходник для `ImageConvertor`/`MediaProbe` или генерировать дополнительные файлы внутри `setConversionCallback()` (колбэк получает `$request->source->tmpName` — рабочую копию). Не создавайте несколько экземпляров `FileUpload` от одного и того же `$_FILES`.
 
 ## FileUploadResult
 
@@ -530,7 +571,7 @@ if ($result->isSuccess) {
 | `extension` | `string\|null` | Расширение без точки (на стадии `uploaded` — по фактическому MIME) |
 | `width` | `int\|null` | Ширина изображения |
 | `height` | `int\|null` | Высота изображения |
-| `tmpName` | `string\|null` | Временный путь исходного файла (`tmp_name`); заполнен на стадии `uploaded` |
+| `tmpName` | `string\|null` | Временный путь исходного файла (`tmp_name`); на стадии `uploaded` — путь от PHP, в колбэках/генераторе при обработке — рабочая копия в temp-каталоге библиотеки |
 | `relativePath` | `string\|null` | Путь, как его передал клиент (`full_path`); для обычной загрузки = `originalName` |
 | `conversionStatus` | `ConversionStatus\|null` | Статус конверсии: `not_requested`, `applied`, `deferred`, `failed` |
 | `conversionErrorCode` | `ErrorCode\|null` | Код причины, по которой конверсия не выполнена |
@@ -562,6 +603,7 @@ $result->toArray();     // PHP-массив
 | `locale` | `string` | Локаль сообщений (`'ru'` или `'en'`) |
 | `conversionCallback` | `callable` | Свой конвертер `fn(ConversionRequest): ConversionResult`; заменяет встроенный |
 | `deferredConversionMimeTypes` | `array` | Исходные MIME, для которых конверсия откладывается |
+| `preserveTempFile` | `bool` | Не удалять рабочий temp-каталог автоматически (по умолчанию `false`); удаление — вручную через `cleanup()` |
 
 ## Вспомогательные классы
 
@@ -651,7 +693,8 @@ $limits = Helper::getUploadLimits('64M');
   - если в сборке GD нет нужных функций (например, WebP/BMP), `ImageConvertor` вернёт `false`; для встроенной конвертации это мягкая ошибка `CONVERSION_FAILED`/`CONVERSION_UNSUPPORTED`, файл-оригинал сохранится.
 - **`MediaProbe`**: требует `ffprobe` в `PATH`; если `proc_open` отключён в `disable_functions`, `probe()` вернёт `false`. Таймаут по умолчанию 10 секунд; по таймауту процесс завершается и возвращается `false`.
 - **Кастомный генератор имён**: возвращаемое имя не санитизируется и используется как есть; ответственность за отсутствие `../`, `/` и опасных символов — на генераторе. При совпадении имени существующий файл не перезаписывается (ошибка `FILE_MOVE_FAILED`).
-- **`throwExceptions = true`**: исключение бросается только в `process()`; `uploaded()` и `validate()` всегда возвращают результат/`bool`.
+- **Рабочий temp-каталог**: при `preserveTempFile = true` каталог в `sys_get_temp_dir()` остаётся на диске до явного `cleanup()` — приложение отвечает за очистку (в том числе после фатальных ошибок/`SIGKILL`, когда автоудаление может не сработать). Без `preserveTempFile` очистка выполняется через `__destruct()` и shutdown-хук, но не гарантируется при аварийном завершении процесса.
+- **`throwExceptions = true`**: исключение бросается только в `process()` и `processCopy()`; `uploaded()` и `validate()` всегда возвращают результат/`bool`.
 
 ## Ограничения
 

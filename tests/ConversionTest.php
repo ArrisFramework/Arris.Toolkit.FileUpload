@@ -32,10 +32,23 @@ class ConversionTest extends TestCase
             return;
         }
 
-        foreach (glob($this->tempDir . '/*') ?: [] as $file) {
-            @unlink($file);
+        $this->removeTree($this->tempDir);
+    }
+
+    private function removeTree(string $dir): void
+    {
+        foreach (scandir($dir) ?: [] as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $dir . '/' . $entry;
+            if (is_dir($path) && !is_link($path)) {
+                $this->removeTree($path);
+            } else {
+                @unlink($path);
+            }
         }
-        @rmdir($this->tempDir);
+        @rmdir($dir);
     }
 
     private function createJpegFile(string $name = 'photo.webp'): array
@@ -144,11 +157,14 @@ class ConversionTest extends TestCase
 
         $result = $upload->process();
 
-        // В CLI move_uploaded_file() не может сработать для обычного temp-файла
-        $this->assertFalse($result->isSuccess);
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
         $this->assertSame(0, $calls);
-        $this->assertContains('Не удалось переместить загруженный файл', $result->errors);
+        $this->assertSame('image/jpeg', $result->mimeType);
+        $this->assertSame('jpg', $result->extension);
+        $this->assertSame(ConversionStatus::NOT_REQUESTED, $result->conversionStatus);
+        $this->assertFileExists($result->fullPath);
 
+        $upload->cleanup();
         @unlink($sourcePath);
     }
 
@@ -164,16 +180,20 @@ class ConversionTest extends TestCase
             });
         $this->markValidated($upload);
 
-        // В CLI move_uploaded_file() упадёт уже после soft-ошибки конвертера
         $result = $upload->process();
 
-        $this->assertFalse($result->isSuccess);
-        $this->assertContains('Не удалось переместить загруженный файл', $result->errors);
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
+        $this->assertSame(ConversionStatus::FAILED, $result->conversionStatus);
+        $this->assertSame(ErrorCode::CONVERSION_FAILED, $result->conversionErrorCode);
+        $this->assertSame('image/jpeg', $result->mimeType);
+        $this->assertSame('jpg', $result->extension);
+        $this->assertFileExists($result->fullPath);
         // конвертер не должен был породить CONVERSION_FAILED в errors загрузки
         foreach ($result->errors as $error) {
             $this->assertStringNotContainsString('Не удалось конвертировать', $error);
         }
 
+        $upload->cleanup();
         @unlink($sourcePath);
     }
 
@@ -293,6 +313,136 @@ class ConversionTest extends TestCase
         $this->assertSame('existing-content', file_get_contents($outDir . '/fixed.png'));
         $this->assertSame([], glob($outDir . '/.upload_*.tmp') ?: []);
 
+        $upload->cleanup();
+        @unlink($sourcePath);
+    }
+
+    public function testTempWorkspaceAutoCleanupAndGetTempPath(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetPath($this->tempDir . '/out_ws')
+            ->setTargetMimeType('image/png', 90);
+        $this->markValidated($upload);
+
+        $this->assertNull($upload->getTempPath());
+
+        $result = $upload->process();
+
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
+        $tempPath = $upload->getTempPath();
+        $this->assertNotNull($tempPath);
+        $this->assertFileExists($tempPath);
+        $workspaceDir = dirname($tempPath);
+        $this->assertStringContainsString('arris_upload_', $workspaceDir);
+
+        unset($upload);
+
+        $this->assertDirectoryDoesNotExist($workspaceDir);
+        @unlink($sourcePath);
+    }
+
+    public function testCleanupDeletesPreservedWorkspace(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetPath($this->tempDir . '/out_cleanup')
+            ->setTargetMimeType('image/png', 90)
+            ->preserveTempFile();
+
+        $this->markValidated($upload);
+        $result = $upload->process();
+
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
+        $tempPath = $upload->getTempPath();
+        $this->assertNotNull($tempPath);
+        $workspaceDir = dirname($tempPath);
+        $this->assertDirectoryExists($workspaceDir);
+
+        $upload->cleanup();
+
+        $this->assertDirectoryDoesNotExist($workspaceDir);
+        $this->assertNull($upload->getTempPath());
+        $this->assertFileExists($result->fullPath);
+        @unlink($sourcePath);
+    }
+
+    public function testPreserveTempFileSurvivesDestruct(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetPath($this->tempDir . '/out_preserve')
+            ->setTargetMimeType('image/png', 90)
+            ->preserveTempFile();
+
+        $this->markValidated($upload);
+        $result = $upload->process();
+
+        $this->assertTrue($result->isSuccess, implode('; ', $result->errors));
+        $tempPath = $upload->getTempPath();
+        $this->assertNotNull($tempPath);
+        $workspaceDir = dirname($tempPath);
+
+        unset($upload);
+
+        $this->assertDirectoryExists($workspaceDir);
+        $this->assertFileExists($tempPath);
+
+        $this->removeTree($workspaceDir);
+        @unlink($sourcePath);
+    }
+
+    public function testProcessCopyCreatesAdditionalOutputsFromWorkspace(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetPath($this->tempDir . '/out_copy')
+            ->setTargetMimeType('image/png', 90);
+        $this->markValidated($upload);
+
+        $primary = $upload->process();
+        $this->assertTrue($primary->isSuccess, implode('; ', $primary->errors));
+        $this->assertTrue($upload->isProcessed());
+        $tempPath = $upload->getTempPath();
+        $this->assertNotNull($tempPath);
+        $workspaceDir = dirname($tempPath);
+
+        $copyJpg = $upload->processCopy('thumb.jpg', 'image/jpeg', 85);
+        $this->assertTrue($copyJpg->isSuccess, implode('; ', $copyJpg->errors));
+        $this->assertSame('thumb.jpg', $copyJpg->savedName);
+        $this->assertSame('image/jpeg', $copyJpg->mimeType);
+        $this->assertSame(ConversionStatus::NOT_REQUESTED, $copyJpg->conversionStatus);
+        $this->assertFileExists($copyJpg->fullPath);
+
+        $copyWebp = $upload->processCopy('thumb.webp', 'image/webp', 70);
+        $this->assertTrue($copyWebp->isSuccess, implode('; ', $copyWebp->errors));
+        $this->assertSame('thumb.webp', $copyWebp->savedName);
+        $this->assertSame('image/webp', $copyWebp->mimeType);
+        $this->assertSame(ConversionStatus::APPLIED, $copyWebp->conversionStatus);
+        $this->assertFileExists($copyWebp->fullPath);
+        $this->assertSame('image/webp', mime_content_type($copyWebp->fullPath));
+
+        $otherDirResult = $upload->processCopy('other.jpg', 'image/jpeg', 85, $this->tempDir . '/out_copy_2');
+        $this->assertTrue($otherDirResult->isSuccess, implode('; ', $otherDirResult->errors));
+        $this->assertSame($this->tempDir . '/out_copy_2/', $otherDirResult->path);
+        $this->assertFileExists($otherDirResult->fullPath);
+
+        $collision = $upload->processCopy('thumb.jpg', 'image/jpeg', 85);
+        $this->assertFalse($collision->isSuccess);
+        $this->assertContains('Не удалось переместить загруженный файл', $collision->errors);
+        $this->assertFileExists($copyJpg->fullPath);
+
+        $again = $upload->process();
+        $this->assertSame($primary, $again);
+        $this->assertTrue($upload->isProcessed());
+        $this->assertFileExists($tempPath);
+
+        $upload->cleanup();
+        $this->assertDirectoryDoesNotExist($workspaceDir);
         @unlink($sourcePath);
     }
 }

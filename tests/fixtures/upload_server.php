@@ -100,6 +100,39 @@ switch ($scenario) {
         $upload->setFilenameGenerator(static fn(): string => 'fixed_name.jpg');
         break;
 
+    case 'process_copy':
+        $upload->setTargetMimeType('image/png', 90);
+        $primary = $upload->process();
+        $copy = $upload->processCopy('thumb.jpg', 'image/jpeg', 85);
+
+        echo json_encode([
+            'primary' => json_decode($primary->toJson(), true),
+            'copy' => json_decode($copy->toJson(), true),
+            'isProcessed' => $upload->isProcessed(),
+        ]);
+        return;
+
+    case 'temp_path_auto':
+        $upload->setTargetMimeType('image/png', 90);
+        $result = $upload->process();
+
+        echo json_encode([
+            'result' => json_decode($result->toJson(), true),
+            'tempPath' => $upload->getTempPath(),
+        ]);
+        return;
+
+    case 'temp_path_preserve':
+        $upload->preserveTempFile()
+            ->setTargetMimeType('image/png', 90);
+        $result = $upload->process();
+
+        echo json_encode([
+            'result' => json_decode($result->toJson(), true),
+            'tempPath' => $upload->getTempPath(),
+        ]);
+        return;
+
     case 'fake_client_size':
         $validatorSawSize = null;
         $upload->addValidator(static function (array $file) use (&$validatorSawSize): bool {

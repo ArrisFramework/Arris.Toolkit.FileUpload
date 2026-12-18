@@ -10,6 +10,7 @@ use Arris\Toolkit\FileUpload\ErrorMessages;
 use Arris\Toolkit\FileUpload\Helper;
 use Arris\Toolkit\FileUpload\ImageConvertor;
 use Arris\Toolkit\FileUpload\MimeMap;
+use Arris\Toolkit\FileUpload\TempWorkspace;
 use InvalidArgumentException;
 
 class FileUpload
@@ -27,6 +28,7 @@ class FileUpload
         'locale',
         'conversionCallback',
         'deferredConversionMimeTypes',
+        'preserveTempFile',
     ];
 
     private array $file = [];
@@ -43,6 +45,8 @@ class FileUpload
     private bool $validationFailed = false;
     private bool $isProcessed = false;
     private ?FileUploadResult $processedResult = null;
+    private ?TempWorkspace $tempWorkspace = null;
+    private bool $preserveTempFile = false;
 
     /**
      * Кэш результата uploaded(): используется в process() как дескриптор
@@ -175,6 +179,7 @@ class FileUpload
                     static fn($mime): string => MimeMap::normalize((string)$mime),
                     $value
                 )) : [],
+            'preserveTempFile' => self::$defaultConfig['preserveTempFile'] = (bool)$value,
             default => throw new InvalidArgumentException("Unknown option: {$name}")
         };
     }
@@ -237,6 +242,10 @@ class FileUpload
         if (isset($config['deferredConversionMimeTypes']) && is_array($config['deferredConversionMimeTypes'])) {
             $this->setDeferredConversionMimeTypes($config['deferredConversionMimeTypes']);
         }
+
+        if (isset($config['preserveTempFile'])) {
+            $this->preserveTempFile((bool)$config['preserveTempFile']);
+        }
     }
 
     // ─── Error stack helpers ──────────────────────────────────────────────
@@ -297,6 +306,7 @@ class FileUpload
      */
     public function uploaded(): FileUploadResult
     {
+        $this->cleanup();
         $this->errorStack = [];
         $this->uploadedResult = null;
         $this->validated = false;
@@ -472,6 +482,39 @@ class FileUpload
     }
 
     /**
+     * Отключает/включает автоматическое удаление рабочего temp-каталога.
+     * При true каталог сохраняется до явного cleanup().
+     */
+    public function preserveTempFile(bool $preserve = true): self
+    {
+        $this->preserveTempFile = $preserve;
+        if ($this->tempWorkspace !== null) {
+            $this->tempWorkspace->preserve($preserve);
+        }
+        return $this;
+    }
+
+    /**
+     * Удаляет рабочий temp-каталог и исходную копию файла вручную.
+     */
+    public function cleanup(): void
+    {
+        if ($this->tempWorkspace !== null) {
+            $this->tempWorkspace->delete();
+            $this->tempWorkspace = null;
+        }
+    }
+
+    /**
+     * Путь к рабочей копии исходного файла в temp-каталоге библиотеки
+     * (или null, если файл ещё не перемещался/уже очищен).
+     */
+    public function getTempPath(): ?string
+    {
+        return $this->tempWorkspace?->sourcePath();
+    }
+
+    /**
      * Устанавливает кастомный конвертер. Он полностью заменяет встроенный
      * ImageConvertor (фолбэка нет).
      *
@@ -502,6 +545,7 @@ class FileUpload
 
     public function validate(): bool
     {
+        $this->cleanup();
         $this->errorStack = [];
         $this->uploadedResult = null;
         $this->validated = false;
@@ -641,6 +685,54 @@ class FileUpload
         return $this->isProcessed;
     }
 
+    /**
+     * Сохраняет дополнительную копию исходного файла (например, превью).
+     * Не меняет основной результат process() и не выставляет isProcessed().
+     *
+     * @param string|null $filename Имя файла без пути; null — через текущий генератор
+     * @param string|null $targetMimeType Целевой MIME; null — текущая настройка
+     * @param int|null $quality Качество конверсии 0..100; null — текущая настройка
+     * @param string|null $targetPath Каталог сохранения; null — текущий targetPath
+     * @param bool|null $force Принудительная конверсия; null — текущая настройка
+     *
+     * @throws FileUploadException
+     */
+    public function processCopy(
+        ?string $filename = null,
+        ?string $targetMimeType = null,
+        ?int $quality = null,
+        ?string $targetPath = null,
+        ?bool $force = null
+    ): FileUploadResult {
+        $hasCachedFailure = ($this->uploadedResult !== null && !$this->uploadedResult->isSuccess)
+            || $this->validationFailed;
+
+        if (!$hasCachedFailure) {
+            $this->errorStack = [];
+        }
+
+        $caught = null;
+
+        try {
+            $result = $this->processCopyInternal($filename, $targetMimeType, $quality, $targetPath, $force);
+        } catch (\Throwable $e) {
+            $caught = $e;
+            $this->pushError(ErrorCode::EXCEPTION, ['message' => $e->getMessage()]);
+            $result = $this->buildFailureResult();
+        }
+
+        if (!$result->isSuccess && $this->throwExceptions) {
+            throw new FileUploadException(
+                $result->errors[0] ?? 'Ошибка загрузки файла',
+                $result->errors,
+                0,
+                $caught
+            );
+        }
+
+        return $result;
+    }
+
     private function processInternal(): FileUploadResult
     {
         $source = $this->ensureUploadedResult();
@@ -661,17 +753,172 @@ class FileUpload
             }
         }
 
+        $source = $this->prepareWorkspaceSource($source);
+        if ($source === null) {
+            return $this->buildFailureResult();
+        }
+
+        $savedFilename = $this->generateFilename($source, $this->targetPath);
+
+        return $this->processOutput(
+            source: $source,
+            savedFilename: $savedFilename,
+            targetPath: $this->targetPath,
+            targetMimeType: $this->targetMimeType,
+            quality: $this->targetImageQuality,
+            force: $this->forceConversion,
+            allowCollisionSuffix: $this->filenameGenerator === null
+        );
+    }
+
+    private function processCopyInternal(
+        ?string $filename,
+        ?string $targetMimeType,
+        ?int $quality,
+        ?string $targetPath,
+        ?bool $force
+    ): FileUploadResult {
+        $source = $this->ensureUploadedResult();
+
+        if (!$source->isSuccess) {
+            return $this->buildFailureResult();
+        }
+
+        $path = $targetPath ?? $this->targetPath;
+        if ($path === null) {
+            $this->pushError(ErrorCode::TARGET_PATH_NOT_SET);
+            return $this->buildFailureResult();
+        }
+
+        try {
+            $path = self::normalizeTargetPath($path);
+        } catch (InvalidArgumentException) {
+            $this->pushError(ErrorCode::TARGET_PATH_NOT_SET);
+            return $this->buildFailureResult();
+        }
+
+        if (!is_dir($path)) {
+            if (!@mkdir($path, 0755, true) && !is_dir($path)) {
+                $this->pushError(ErrorCode::TARGET_DIR_CREATE_FAILED);
+                return $this->buildFailureResult();
+            }
+        }
+
+        $source = $this->prepareWorkspaceSource($source);
+        if ($source === null) {
+            return $this->buildFailureResult();
+        }
+
+        $allowCollisionSuffix = false;
+        if ($filename === null) {
+            $savedFilename = $this->generateFilename($source, $path);
+            $allowCollisionSuffix = $this->filenameGenerator === null;
+        } else {
+            $savedFilename = $filename;
+        }
+
+        return $this->processOutput(
+            source: $source,
+            savedFilename: $savedFilename,
+            targetPath: $path,
+            targetMimeType: $targetMimeType ?? $this->targetMimeType,
+            quality: $quality !== null ? self::normalizeQuality($quality) : $this->targetImageQuality,
+            force: $force ?? $this->forceConversion,
+            allowCollisionSuffix: $allowCollisionSuffix
+        );
+    }
+
+    private function prepareWorkspaceSource(FileUploadResult $source): ?FileUploadResult
+    {
+        if ($this->tempWorkspace !== null) {
+            $workspacePath = $this->tempWorkspace->sourcePath();
+            if ($workspacePath !== null && is_file($workspacePath)) {
+                return $this->withSourceTmpName($source, $workspacePath);
+            }
+        }
+
+        $tmpPath = $source->tmpName ?? ($this->file['tmp_name'] ?? null);
+        if (!is_string($tmpPath) || $tmpPath === '' || !is_file($tmpPath)) {
+            $this->pushError(ErrorCode::FILE_MOVE_FAILED);
+            return null;
+        }
+
+        try {
+            $workspace = new TempWorkspace();
+        } catch (\Throwable $e) {
+            $this->pushError(ErrorCode::EXCEPTION, ['message' => $e->getMessage()]);
+            return null;
+        }
+
+        try {
+            $extension = $source->extension ?: MimeMap::extensionFor($source->mimeType);
+            $workspacePath = $workspace->moveUploadedFile($tmpPath, (string)$extension);
+        } catch (\Throwable $e) {
+            $workspace->delete();
+            $this->pushError(ErrorCode::FILE_MOVE_FAILED);
+            return null;
+        }
+
+        $workspace->preserve($this->preserveTempFile);
+        $this->tempWorkspace = $workspace;
+
+        $source = $this->withSourceTmpName($source, $workspacePath);
+        $this->uploadedResult = $source;
+
+        return $source;
+    }
+
+    private function withSourceTmpName(FileUploadResult $source, string $tmpName): FileUploadResult
+    {
+        if ($source->tmpName === $tmpName) {
+            return $source;
+        }
+
+        $size = @filesize($tmpName);
+
+        return new FileUploadResult(
+            isSuccess: $source->isSuccess,
+            stage: $source->stage,
+            originalName: $source->originalName,
+            savedName: $source->savedName,
+            path: $source->path,
+            fullPath: $source->fullPath,
+            mimeType: $source->mimeType,
+            size: $size === false ? $source->size : $size,
+            lastError: $source->lastError,
+            errors: $source->errors,
+            radix: $source->radix,
+            extension: $source->extension,
+            width: $source->width,
+            height: $source->height,
+            tmpName: $tmpName,
+            relativePath: $source->relativePath,
+            conversionStatus: $source->conversionStatus,
+            conversionErrorCode: $source->conversionErrorCode
+        );
+    }
+
+    private function processOutput(
+        FileUploadResult $source,
+        string $savedFilename,
+        string $targetPath,
+        ?string $targetMimeType,
+        int $quality,
+        bool $force,
+        bool $allowCollisionSuffix
+    ): FileUploadResult {
+        $sourcePath = $source->tmpName ?? ($this->file['tmp_name'] ?? null);
         $sourceMime = $source->mimeType;
         if ($sourceMime === null || $sourceMime === '') {
-            $detected = @mime_content_type($this->file['tmp_name']);
+            $detected = is_string($sourcePath) ? @mime_content_type($sourcePath) : false;
             $sourceMime = $detected !== false ? MimeMap::normalize($detected) : 'application/octet-stream';
         } else {
             $sourceMime = MimeMap::normalize($sourceMime);
         }
 
-        $targetMime = $this->targetMimeType !== null ? MimeMap::normalize($this->targetMimeType) : null;
+        $targetMime = $targetMimeType !== null ? MimeMap::normalize($targetMimeType) : null;
         $conversionRequested = $targetMime !== null
-            && ($this->forceConversion || $targetMime !== $sourceMime);
+            && ($force || $targetMime !== $sourceMime);
 
         $conversionStatus = ConversionStatus::NOT_REQUESTED;
         $conversionErrorCode = null;
@@ -682,12 +929,9 @@ class FileUpload
             $conversionErrorCode = ErrorCode::CONVERSION_DEFERRED;
         }
 
-        $savedFilename = $this->generateFilename($source);
-        $allowCollisionSuffix = $this->filenameGenerator === null;
-
         if ($conversionRequested) {
-            $tempPath = $this->createTempPath($this->targetPath);
-            $conversionResult = $this->runConversion($source, $sourceMime, $targetMime, $tempPath);
+            $tempPath = $this->createTempPath($targetPath);
+            $conversionResult = $this->runConversion($source, $sourceMime, $targetMime, $tempPath, $quality, $force);
 
             if ($conversionResult->errorCode === null) {
                 if (!is_file($tempPath)) {
@@ -704,7 +948,7 @@ class FileUpload
                 $finalExtension = $this->normalizeResultExtension($conversionResult->extension, $finalMime);
                 $finalFilename = $this->replaceExtension($savedFilename, $finalExtension);
 
-                $published = $this->publishFile($tempPath, $finalFilename, $allowCollisionSuffix);
+                $published = $this->publishFile($targetPath, $tempPath, $finalFilename, $allowCollisionSuffix);
                 if ($published === null) {
                     @unlink($tempPath);
                     $this->pushError(ErrorCode::FILE_MOVE_FAILED);
@@ -723,13 +967,13 @@ class FileUpload
                 $finalExtension = $this->normalizeResultExtension($conversionResult->extension, $finalMime);
                 $finalFilename = $this->replaceExtension($savedFilename, $finalExtension);
 
-                $stagedPath = $this->stageUploadedFile($this->targetPath);
+                $stagedPath = $this->stageSourceFile($targetPath, $source);
                 if ($stagedPath === null) {
                     $this->pushError(ErrorCode::FILE_MOVE_FAILED);
                     return $this->buildFailureResult();
                 }
 
-                $published = $this->publishFile($stagedPath, $finalFilename, $allowCollisionSuffix);
+                $published = $this->publishFile($targetPath, $stagedPath, $finalFilename, $allowCollisionSuffix);
                 if ($published === null) {
                     @unlink($stagedPath);
                     $this->pushError(ErrorCode::FILE_MOVE_FAILED);
@@ -745,13 +989,13 @@ class FileUpload
         } else {
             $finalMime = $sourceMime;
 
-            $stagedPath = $this->stageUploadedFile($this->targetPath);
+            $stagedPath = $this->stageSourceFile($targetPath, $source);
             if ($stagedPath === null) {
                 $this->pushError(ErrorCode::FILE_MOVE_FAILED);
                 return $this->buildFailureResult();
             }
 
-            $published = $this->publishFile($stagedPath, $savedFilename, $allowCollisionSuffix);
+            $published = $this->publishFile($targetPath, $stagedPath, $savedFilename, $allowCollisionSuffix);
             if ($published === null) {
                 @unlink($stagedPath);
                 $this->pushError(ErrorCode::FILE_MOVE_FAILED);
@@ -761,7 +1005,7 @@ class FileUpload
             $savedFilename = $published;
         }
 
-        $finalPath = $this->targetPath . $savedFilename;
+        $finalPath = $targetPath . $savedFilename;
 
         $fileInfo = pathinfo($savedFilename);
         $radix = $fileInfo['filename'] ?? $savedFilename;
@@ -781,7 +1025,7 @@ class FileUpload
             stage: FileUploadResult::STAGE_PROCESSED,
             originalName: $this->file['name'] ?? null,
             savedName: $savedFilename,
-            path: $this->targetPath,
+            path: $targetPath,
             fullPath: $finalPath,
             mimeType: $finalMime,
             size: $size === false ? null : $size,
@@ -799,14 +1043,16 @@ class FileUpload
         FileUploadResult $source,
         string $sourceMime,
         string $targetMime,
-        string $tempPath
+        string $tempPath,
+        int $quality,
+        bool $force
     ): ConversionResult {
         $request = new ConversionRequest(
             source: $source,
             targetMimeType: $targetMime,
-            quality: $this->targetImageQuality,
+            quality: $quality,
             targetTempPath: $tempPath,
-            force: $this->forceConversion
+            force: $force
         );
 
         try {
@@ -818,7 +1064,7 @@ class FileUpload
                 return $result;
             }
 
-            return $this->convertWithBuiltin($source, $sourceMime, $targetMime, $tempPath);
+            return $this->convertWithBuiltin($source, $sourceMime, $targetMime, $tempPath, $quality);
         } catch (\Throwable $e) {
             return ConversionResult::failed($source, ErrorCode::CONVERSION_FAILED);
         }
@@ -828,7 +1074,8 @@ class FileUpload
         FileUploadResult $source,
         string $sourceMime,
         string $targetMime,
-        string $tempPath
+        string $tempPath,
+        int $quality
     ): ConversionResult {
         if (!extension_loaded('gd') || !ImageConvertor::supportsConversion($sourceMime, $targetMime)) {
             return ConversionResult::failed($source, ErrorCode::CONVERSION_UNSUPPORTED);
@@ -841,7 +1088,7 @@ class FileUpload
 
         $converted = (new ImageConvertor($sourcePath))
             ->setTargetFormat($targetMime)
-            ->setQuality($this->targetImageQuality)
+            ->setQuality($quality)
             ->convert($tempPath);
 
         if (!$converted) {
@@ -861,19 +1108,21 @@ class FileUpload
     }
 
     /**
-     * Перемещает загруженный временный файл в уникальный .upload_*.tmp
+     * Копирует рабочую копию исходника в уникальный .upload_*.tmp
      * внутри целевого каталога (та же ФС, что и финальный файл).
      */
-    private function stageUploadedFile(string $targetPath): ?string
+    private function stageSourceFile(string $targetPath, FileUploadResult $source): ?string
     {
         $stagedPath = $this->createTempPath($targetPath);
-        $tmpName = (string)($this->file['tmp_name'] ?? '');
+        $sourcePath = $source->tmpName ?? ($this->file['tmp_name'] ?? '');
 
-        if ($tmpName === '' || !move_uploaded_file($tmpName, $stagedPath)) {
+        if (!is_string($sourcePath) || $sourcePath === '' || !is_file($sourcePath)
+            || !@copy($sourcePath, $stagedPath)) {
             @unlink($stagedPath);
             return null;
         }
 
+        @chmod($stagedPath, 0600);
         return $stagedPath;
     }
 
@@ -884,8 +1133,12 @@ class FileUpload
      * При коллизии для дефолтного генератора подбирается суффикс _N,
      * для кастомного генератора возвращается null (файл не перезаписывается).
      */
-    private function publishFile(string $stagedPath, string $filename, bool $allowCollisionSuffix): ?string
-    {
+    private function publishFile(
+        string $targetPath,
+        string $stagedPath,
+        string $filename,
+        bool $allowCollisionSuffix
+    ): ?string {
         if ($filename === '' || !is_file($stagedPath)) {
             return null;
         }
@@ -898,7 +1151,7 @@ class FileUpload
         $counter = 1;
 
         for ($attempt = 0; $attempt < 10000; $attempt++) {
-            $finalPath = $this->targetPath . $candidate;
+            $finalPath = $targetPath . $candidate;
 
             if (@link($stagedPath, $finalPath)) {
                 @unlink($stagedPath);
@@ -995,6 +1248,8 @@ class FileUpload
         $newInstance->processedResult = null;
         $newInstance->uploadedResult = null;
         $newInstance->detectedMimeType = null;
+        // Рабочий каталог принадлежит исходному инстансу; клон начинает с чистого состояния.
+        $newInstance->tempWorkspace = null;
         return $newInstance;
     }
 
@@ -1115,11 +1370,13 @@ class FileUpload
         return $this->detectedMimeType = $detected ? MimeMap::normalize($detected) : null;
     }
 
-    private function generateFilename(FileUploadResult $source): string
+    private function generateFilename(FileUploadResult $source, ?string $targetPath = null): string
     {
         if ($this->filenameGenerator !== null) {
             return ($this->filenameGenerator)($source);
         }
+
+        $effectiveTargetPath = $targetPath ?? $this->targetPath;
 
         $extension = $source->extension ?? null;
 
@@ -1145,7 +1402,7 @@ class FileUpload
         $filename = $dt . '_' . $uuid . '.' . $extension;
 
         $counter = 1;
-        while ($this->targetPath !== null && file_exists($this->targetPath . $filename)) {
+        while ($effectiveTargetPath !== null && file_exists($effectiveTargetPath . $filename)) {
             $filename = $dt . '_' . $uuid . '_' . $counter . '.' . $extension;
             $counter++;
         }
