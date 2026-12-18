@@ -12,8 +12,8 @@ Technical reference for the agent. Work with this package without digging throug
 ## Overview
 
 - Repository: `/var/www.arris/Arris.Toolkit.FileUpload/`
-- Package: `karelwintersky/arris.php-file-upload`, latest version `0.3.0` (from git commit messages; no `version` field in composer.json, **no git tags**).
-- Purpose: HTTP file upload library with two-phase API (`uploaded()` → `process()`), built-in + custom validation, GD image conversion, a backed-enum error-code system with an i18n translator, and an `ffprobe` media metadata wrapper.
+- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.7` (from git commit messages; no `version` field in composer.json, **no git tags**).
+- Purpose: HTTP file upload library with two-phase API (`uploaded()` → `process()`), built-in + custom validation, content-MIME-driven default filenames, GD image conversion with pluggable converter / deferred conversion, a backed-enum error-code system with an i18n translator, and an `ffprobe` media metadata wrapper.
 - MIT license, `type: library`, PHP `^8.2`. Extensions: ext-fileinfo (required), ext-gd (required for conversion, tests skip if absent).
 
 ## composer.json (facts)
@@ -21,6 +21,7 @@ Technical reference for the agent. Work with this package without digging throug
 - `autoload` PSR-4: **single mapping** `Arris\Toolkit\ → sources/`. There is NO separate `Arris\Toolkit\FileUpload\` mapping — the `sources/FileUpload/` subdirectory resolves through the same prefix.
 - `require`: `php ^8.2`, `ext-fileinfo`, `ext-gd`
 - `require-dev`: `phpunit/phpunit ^10.5` (installed: 10.5.64)
+- `suggest`: `karelwintersky/arris.toolkit.mimetypes` (extended MIME map for custom filename generators; package itself uses compact `MimeMap`, no dependency)
 - `scripts`: `test` = `phpunit`, `test-coverage` = `phpunit --coverage-html coverage`
 - No `repositories` block (no local path stubs in THIS repo).
 - Not published to Packagist (published-variant install string exists in README only).
@@ -33,36 +34,50 @@ sources/
   FileUploadResult.php            # immutable readonly value-object of result
   FileUploadException.php         # custom exception (carries errors array)
   FileUpload/
-    ErrorCode.php                 # backed string enum, 18 cases (NOT FileUploadErrorCode)
+    ConversionRequest.php         # readonly DTO passed to custom converter
+    ConversionResult.php          # readonly DTO returned by converter
+    ConversionStatus.php          # backed enum: not_requested|applied|deferred|failed
+    ErrorCode.php                 # backed string enum, 20 cases (NOT FileUploadErrorCode)
     ErrorMessages.php             # i18n translator codes → strings (NOT FileUploadErrorMessages)
-    Helper.php                    # static: size-string→bytes, php.ini limits
-    ImageConvertor.php            # GD converter, fluent API
-    MediaProbe.php                # ffprobe wrapper, returns MediaProbeResult|false
+    Helper.php                    # static: size-string→bytes, php.ini limits (0 = unlimited)
+    ImageConvertor.php            # GD converter, fluent API, pixel-limit guard
+    MediaProbe.php                # ffprobe wrapper (proc_open, timeout), returns MediaProbeResult|false
     MediaProbeResult.php          # immutable readonly value-object of probe
+    MimeMap.php                   # compact MIME canonicalization / MIME→extension map (unknown→dat)
 tests/
-  FileUploadTest.php              # 31 tests (main class)
+  FileUploadTest.php              # 37 tests (main class)
+  ConversionTest.php              # 6 tests (conversion DTOs / custom converter)
+  HttpUploadIntegrationTest.php   # 10 tests (real HTTP upload via php -S; skips if no gd/curl)
+  MimeMapTest.php                 # 5 tests
   FileUploadErrorMessagesTest.php # 15 tests (translator + i18n)
   FileUploadHelperTest.php        # 14 tests
-  FileUploadResultTest.php        # 7 tests
+  FileUploadResultTest.php        # 9 tests
   FileUploadExceptionTest.php     # 4 tests
-  ImageConvertorTest.php          # 9 tests (skips if ext-gd missing)
-  MediaProbeTest.php              # 7 tests
+  ImageConvertorTest.php          # 10 tests (skips if ext-gd missing)
+  MediaProbeTest.php              # 9 tests (skips ffprobe-dependent if ffprobe missing)
+  fixtures/upload_server.php      # router for HttpUploadIntegrationTest
 demo/
   index.php                       # web demo (front + backend in one file)
   uploads/                        # target dir for uploaded files
 phpunit.xml                       # bootstrap=vendor/autoload.php, testsuite tests/
 ```
 
-Note: only `tests/FileUploadHelperTest.php` is tracked in git; the other test files are currently untracked (repo hygiene, not code).
-
 ## Key classes and API
 
 ### `Arris\Toolkit\FileUpload` (main entry)
 
 Two-phase flow:
-- `uploaded(): FileUploadResult` — checks `is_uploaded_file()` + PHP upload error + full validation (MIME, size, custom validators). On success sets internal `$validated = true` and caches the result (`$uploadedResult`). Returns stage=`uploaded`, fills `mimeType`/`size`/`width`/`height`/`tmpName`/`relativePath`.
-- `process(): FileUploadResult` — obtains the source descriptor via private `ensureUploadedResult()` (replays cached `uploaded()` or, if only `validate()` ran, rebuilds it from `$validated`), then creates `targetPath` dir (0755 recursive), generates filename, optional image conversion, `move_uploaded_file()`. Returns stage=`processed` with `savedName`/`path`/`fullPath`/`radix`/`extension`.
+- `uploaded(): FileUploadResult` — checks `is_uploaded_file()` + PHP upload error + full validation (MIME normalized via `MimeMap`, actual `filesize(tmp_name)`, custom validators). On success sets `$validated = true`, caches `$uploadedResult`. Returns stage=`uploaded`, fills `mimeType` (normalized)/`size`/`width`/`height`/`tmpName`/`relativePath`/`extension` (from actual MIME via `MimeMap`).
+- `process(): FileUploadResult` — obtains source via private `ensureUploadedResult()` (replays cached `uploaded()`; if only `validate()` ran — now actually reachable because `validate()` sets `$validated = true`; otherwise runs `uploaded()`), creates `targetPath` dir if needed (`mkdir` race-safe check), generates filename, resolves conversion (default converter / custom callback / deferred list), saves via `move_uploaded_file()` or atomic `rename()` from server-side temp, fills result. Returns stage=`processed` with `savedName`/`path`/`fullPath`/`radix`/`extension`/`conversionStatus`/`conversionErrorCode`.
 - `is_uploaded(): FileUploadResult` — alias of `uploaded()`.
+
+Conversion behavior (`process()`):
+- request when `targetMimeType` differs from normalized source MIME (or `force=true`); same MIME & !force → no converter call (`conversionStatus=not_requested`; extension still comes from content MIME via default generator).
+- source MIME in `deferredConversionMimeTypes` → no converter call, original saved, upload success, `conversionStatus=deferred`, `conversionErrorCode=CONVERSION_DEFERRED`.
+- custom `conversionCallback` **replaces** built-in `ImageConvertor` completely (no fallback). Called with `ConversionRequest(source, targetMimeType, quality, targetTempPath, force)` and must return `ConversionResult(mimeType, extension, ?ErrorCode)`. `ConversionResult::applied()` = success; `::deferred($source)` = original mime/ext + `CONVERSION_DEFERRED`; `::failed($source, $code)` = original mime/ext + code.
+- built-in supports source JPEG/PNG/GIF/WebP/BMP → target JPEG/PNG/GIF/WebP (GD); unsupported pair → `ConversionResult::failed(..., CONVERSION_UNSUPPORTED)`.
+- any conversion error/defer is a **soft** error: original uploaded file is saved under returned old mime/extension; upload result `isSuccess=true`, `errors=[]`, status/code exposed in `conversionStatus` / `conversionErrorCode`. Converter exceptions are caught and become `failed` with `CONVERSION_FAILED`; no fallback.
+- conversion reads source `tmp_name` directly into unique temp file in `targetPath` (`.upload_<random>.tmp`), atomic `rename()` to final name on success, temp cleanup on failure; original `tmp_name` is moved via `move_uploaded_file()` on deferred/failed path.
 
 `filenameGenerator` is a callable receiving ONE argument — the source `FileUploadResult` (stage `uploaded`). Full mechanics — see «filenameGenerator — механизм» below.
 
@@ -71,15 +86,15 @@ Static:
 - `setDefaultConfig(array $config): void`
 - `applyOption(string $name, mixed $value): void` — throws `InvalidArgumentException` on unknown option.
 
-Fluent setters (return `self`): `setTargetPath(string)`, `allowMimeTypes(array)`, `setMaxFileSize(int)` (0 → PHP_INT_MAX), `setMinFileSize(int)`, `addValidator(callable)`, `setFilenameGenerator(callable)`, `throwExceptions(bool)`, `setLocale(string)`, `setTargetMimeType(string $mime, int $quality = 90, bool $force = false)`.
+Fluent setters (return `self`): `setTargetPath(string)` (empty/whitespace throws `InvalidArgumentException`), `allowMimeTypes(array)`, `setMaxFileSize(int)` (0 → PHP_INT_MAX), `setMinFileSize(int)`, `addValidator(callable)`, `setFilenameGenerator(callable)`, `throwExceptions(bool)`, `setLocale(string)`, `setTargetMimeType(string $mime, int $quality = 90, bool $force = false)`, `setConversionCallback(callable)`, `setDeferredConversionMimeTypes(array)`.
 
-Validation: `validate(): bool`. Preconditions fail-fast (no file / not uploaded / upload error), then collect-all (MIME → min size → max size → custom validators). Custom validator returns `true` (pass) / `false` (default message) / `string` (message used via `{message}` param).
+Validation: `validate(): bool`. Preconditions fail-fast (no file / not uploaded / upload error), then collect-all (MIME normalized → min size → max size → custom validators). Sets `$validated = true` on success (reset to false on start/failure). Custom validator returns `true` / `false` / `string`; exceptions are caught into `ErrorCode::EXCEPTION` and fail validation (no exception escapes `validate()`/`uploaded()`). Size uses actual `filesize(tmp_name)` when available.
 
 Accessors: `getErrors(): array` (resolved strings), `getErrorStack(): array` (raw `['code'=>ErrorCode,'params'=>[...]]`), `getFile(): array`, `getFileIndex(): ?int`, `withFile(array, ?int): self` (clone, resets `validated`/`errorStack`/`uploadedResult`/`detectedMimeType`).
 
-Options: `targetPath`, `allowedMimeTypes`, `maxFileSize`, `minFileSize`, `filenameGenerator`, `throwExceptions`, `validators`, `targetMimeType`, `targetImageQuality`, `locale`. Default locale is `'ru'`.
+Options (`validOptions` / `applyOption` / `setDefaultConfig`): `targetPath`, `allowedMimeTypes`, `maxFileSize`, `minFileSize`, `filenameGenerator`, `throwExceptions`, `validators`, `targetMimeType`, `targetImageQuality`, `locale`, `conversionCallback`, `deferredConversionMimeTypes`. Default locale is `'ru'`.
 
-`process()` catches `\Throwable` (not just `\Exception`) — to catch `ValueError` from `mime_content_type()` on an empty path. In throw mode rethrows `FileUploadException` with resolved errors; in silent mode returns a failed `FileUploadResult`.
+`process()` catches `\Throwable` around internal processing (not around final throw), builds failure result without throwing inside catch; if `throwExceptions=true`, throws one `FileUploadException` at exit with resolved errors and previous exception (no double wrap/duplicate EXCEPTION entry). In silent mode returns failed `FileUploadResult`.
 
 ### `filenameGenerator` — механизм
 
@@ -92,30 +107,38 @@ Options: `targetPath`, `allowedMimeTypes`, `maxFileSize`, `minFileSize`, `filena
 
 **Где вызывается**: в `process()` строго до `move_uploaded_file()` и до конверсии. Источник дескриптора — `ensureUploadedResult()`: 1) кэш `$uploadedResult` → 2) если `$validated` (был только `validate()` без `uploaded()`) — дескриптор собирается из файла без повторной валидации (mime из кэша детекта, размерности — `getImageDimensions`) → 3) иначе запускается `uploaded()`. Результат кэшируется.
 
-**Конверсия**: итоговое расширение переопределяет `changeExtension()` по `targetMimeType` (напр. `image/jpeg`→`.jpg`), генератору не нужно знать целевой формат.
+**Конверсия**: итоговое имя перестраивается по `mimeType`/`extension` из `ConversionResult` (база имени сохраняется, расширение заменяется); генератору не нужно знать целевой формат.
 
-**Дефолт без генератора**: исходное имя; при коллизии в `targetPath` — `name_1.ext`, `name_2.ext`, … (по `file_exists`).
+**Дефолт без генератора**: `date('Y_m_d_') . '_' . uniqid(more_entropy: true) . '.ext'`, где `ext` берётся из `$source->extension` / `$source->mimeType` через `MimeMap` (jpeg→jpg, webp, png, heic, mp4, webm, …; неизвестный MIME и `application/octet-stream` → `dat`); при `mimeType=null` — санитизированное расширение из `relativePath ?: originalName`, иначе `dat`; коллизия → суффикс `_N`.
 
 **Правила употребления**:
 - возвращать только имя файла, без `targetPath`;
 - значение НЕ санитизируется — нормализация имени (от `../`, `/`, спецсимволов) — ответственность генератора;
 - в генераторе не перечитывать файл (`mime_content_type`, `getimagesize`) — все данные уже в `$source`;
 - типовой кейс «расширение по содержимому, фолбэк на имя» — см. README (раздел «Генератор имени файла») и `demo/index.php`.
+- `$source->extension` заполняется с `uploaded()` через `MimeMap` по фактическому MIME; можно использовать в генераторе и в `ConversionResult::deferred/failed`.
 
 ### `Arris\Toolkit\FileUploadResult`
 
-Readonly value-object, promoted constructor params:
-`isSuccess: bool, stage, originalName, savedName, path, fullPath, mimeType, size: ?int, lastError, errors: array, radix, extension, width: ?int, height: ?int, tmpName: ?string, relativePath: ?string` (all nullable where not bool/array). `tmpName` = `$_FILES['tmp_name']`, `relativePath` = `$_FILES['full_path']` (falls back to `originalName`) — both filled on the `uploaded` stage. Constants `STAGE_UPLOADED = 'uploaded'`, `STAGE_PROCESSED = 'processed'`.
+Readonly value-object, promoted constructor params (in order):
+`isSuccess: bool, stage, originalName, savedName, path, fullPath, mimeType, size: ?int, lastError, errors: array, radix, extension, width: ?int, height: ?int, tmpName: ?string, relativePath: ?string, conversionStatus: ?ConversionStatus, conversionErrorCode: ?ErrorCode` (all nullable where not bool/array). `tmpName` = `$_FILES['tmp_name']`, `relativePath` = `$_FILES['full_path']` (falls back to `originalName`) — filled on `uploaded`; `extension` = canonical extension from MIME; `conversionStatus` = `ConversionStatus::NOT_REQUESTED|APPLIED|DEFERRED|FAILED` on processed results. Constants `STAGE_UPLOADED = 'uploaded'`, `STAGE_PROCESSED = 'processed'`.
 
-Methods: `toJson(bool $pretty = false): string`, `toArray(): array`, `__toString(): string` (JSON).
+Methods: `toJson(bool $pretty = false): string` (flags `JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE`), `toArray(): array` (enums serialized as `?->value`), `__toString(): string` (JSON).
+
+### Conversion DTOs (`Arris\Toolkit\FileUpload\*`)
+
+- `ConversionRequest` (readonly): `FileUploadResult $source`, `string $targetMimeType`, `int $quality`, `string $targetTempPath`, `bool $force = false`.
+- `ConversionResult` (readonly): `string $mimeType`, `string $extension`, `?ErrorCode $errorCode = null`; factories `applied(mime, ext)`, `deferred(FileUploadResult $source)`, `failed(FileUploadResult $source, ErrorCode $code = CONVERSION_FAILED)`; methods `isSuccess()`, `isDeferred()`.
+- `ConversionStatus` (backed enum): `NOT_REQUESTED`, `APPLIED`, `DEFERRED`, `FAILED`.
+- `MimeMap` (final static): `normalize(string): string` (aliases jpg/pjpeg→jpeg, x-png→png, x-bmp/x-ms-bmp→bmp), `extensionFor(?string): string` (unknown/null→`dat`), `sanitizeExtension(string): string`, `isImage(string): bool`.
 
 ### `Arris\Toolkit\FileUploadException extends \Exception`
 
 `__construct(string $message = "", array $errors = [], int $code = 0, ?Throwable $previous = null)`, `getErrors(): array`.
 
-### `Arris\Toolkit\FileUpload\ErrorCode` (enum, string-backed, 18 cases)
+### `Arris\Toolkit\FileUpload\ErrorCode` (enum, string-backed, 20 cases)
 
-`FILE_NOT_SET`, `NOT_UPLOADED`, `UPLOAD_ERR_INI_SIZE`, `UPLOAD_ERR_FORM_SIZE`, `UPLOAD_ERR_PARTIAL`, `UPLOAD_ERR_NO_FILE`, `UPLOAD_ERR_NO_TMP_DIR`, `UPLOAD_ERR_CANT_WRITE`, `UPLOAD_ERR_EXTENSION`, `INVALID_MIME_TYPE`, `FILE_TOO_SMALL`, `FILE_TOO_LARGE`, `VALIDATOR_FAILED`, `TARGET_PATH_NOT_SET`, `TARGET_DIR_CREATE_FAILED`, `FILE_MOVE_FAILED`, `CONVERSION_FAILED`, `EXCEPTION`. PHP `UPLOAD_ERR_*` → enum via private `mapUploadErrorCode()`.
+`FILE_NOT_SET`, `NOT_UPLOADED`, `UPLOAD_ERR_INI_SIZE`, `UPLOAD_ERR_FORM_SIZE`, `UPLOAD_ERR_PARTIAL`, `UPLOAD_ERR_NO_FILE`, `UPLOAD_ERR_NO_TMP_DIR`, `UPLOAD_ERR_CANT_WRITE`, `UPLOAD_ERR_EXTENSION`, `INVALID_MIME_TYPE`, `FILE_TOO_SMALL`, `FILE_TOO_LARGE`, `VALIDATOR_FAILED`, `TARGET_PATH_NOT_SET`, `TARGET_DIR_CREATE_FAILED`, `FILE_MOVE_FAILED`, `CONVERSION_FAILED`, `CONVERSION_DEFERRED`, `CONVERSION_UNSUPPORTED`, `EXCEPTION`. PHP `UPLOAD_ERR_*` → enum via private `mapUploadErrorCode()`.
 
 ### `Arris\Toolkit\FileUpload\ErrorMessages` (static translator)
 
@@ -128,17 +151,17 @@ Static state: `$locale` (default `'ru'`) + `$overrides`. Built-in locales: `ru`,
 
 - `returnBytes(string|int|float $val): int` — `"64M"`, `"1G"`, `"1024K"`, floats → bytes; invalid → 0
 - `getIniValue(string $key): int` — php.ini directive as bytes
-- `getUploadLimits(string $applicationMaxSize = '64M'): array` — keys `POST_MAX_SIZE`, `UPLOAD_MAX_SIZE`, `CONFIG_MAX_SIZE`, `REAL_MAX_SIZE` (min of three), `IS_WRONG_SIZE`
+- `getUploadLimits(string $applicationMaxSize = '64M'): array` — keys `POST_MAX_SIZE`, `UPLOAD_MAX_SIZE`, `CONFIG_MAX_SIZE` (raw values), `REAL_MAX_SIZE` (min of effective limits; `0` in php.ini treated as unlimited/PHP_INT_MAX), `IS_WRONG_SIZE`
 
 ### `Arris\Toolkit\FileUpload\ImageConvertor`
 
-Constructor takes `string $sourcePath`. Fluent: `setTargetFormat(string $mime): self`, `setQuality(int $q 0-100): self` (PNG → compression level 0-9), `convert(string $targetPath): bool`.
+Constructor takes `string $sourcePath`. Fluent: `setTargetFormat(string $mime): self` (normalized via `MimeMap`), `setQuality(int $q 0-100): self` (PNG → compression level 0-9), `convert(string $targetPath): bool`. Static: `supportsSourceMime(string): bool`, `supportsTargetMime(string): bool`, `supportsConversion(string, string): bool`, `setMaxPixels(int)`, `getMaxPixels()` (default 40_000_000; checked via `getimagesize()` before decoding as decompression-bomb guard).
 
-Supported source MIME (via `mime_content_type`): jpeg/jpg, png, gif, webp, x-ms-bmp. Target: jpeg/jpg, png, gif, webp. Alpha channel preserved for PNG/GIF output. Returns `false` (not exceptions) if GD missing, source not a file, or unsupported format. **NOTE:** README shows a `ImageConvertor::from()->toWebP()->save()` fluent API — this does NOT exist in the code.
+Supported source MIME (via `mime_content_type`, normalized): `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/bmp` (includes `image/jpg`/`image/x-ms-bmp` aliases). Target: `image/jpeg`, `image/png`, `image/gif`, `image/webp`. Alpha channel preserved for PNG/GIF output. Returns `false` (not exceptions) if GD missing, source not a file, pixel limit exceeded, or unsupported format.
 
 ### `Arris\Toolkit\FileUpload\MediaProbe` + `MediaProbeResult`
 
-`MediaProbe::probe(string $filepath): MediaProbeResult|false` — runs `ffprobe -v quiet -print_format json -show_format -show_streams <file>`, returns `false` on missing file / non-zero exit / decode error. Requires `ffprobe` binary in PATH; throws `\JsonException` only on malformed JSON.
+`MediaProbe::probe(string $filepath, float $timeout = 10.0): MediaProbeResult|false` — runs `ffprobe -v quiet -print_format json -show_format -show_streams <realpath>` via `proc_open` with argument array (`bypass_shell`, no shell/escapeshellarg needed), absolute path via `realpath()` (prevents leading-dash option injection), timeout with `proc_terminate`, output cap 10 MB. Returns `false` on missing file / non-zero exit / malformed JSON / timeout (catches `JsonException`, never throws). Requires `ffprobe` binary in PATH.
 
 `MediaProbeResult` readonly props: `duration: ?float`, `size: ?int`, `bitrate: ?int`, `format: ?string`, `width/height: ?int`, `videoCodec/videoBitrate/pixelFormat: ?string/?int/?string`, `fps: ?float`, `audioCodec/audioBitrate/sampleRate/channels/channelLayout`. FPS parsed from fraction string (`"30000/1001"`), rounded to 2 decimals.
 
@@ -154,7 +177,7 @@ vendor/bin/phpunit                      # or: make test, or: composer test
 vendor/bin/phpunit --testdox
 ```
 
-Current status: **89 tests, 318 assertions — all pass** (PHPUnit 10.5.64, PHP 8.2.30). Per file: FileUpload 33, FileUploadErrorMessages 15, FileUploadHelper 14, FileUploadResult 7, MediaProbe 7, ImageConvertor 9, FileUploadException 4. ImageConvertor tests skip if ext-gd is not loaded.
+Current status: **119 tests, 501 assertions — all pass** (PHPUnit 10.5.64, PHP 8.2.30; also verified on PHP 8.4.28 with GD+ffprobe in Docker: same suite). Per file: FileUpload 37, Conversion 6, HttpUploadIntegration 10, MimeMap 5, FileUploadErrorMessages 15, FileUploadHelper 14, FileUploadResult 9, FileUploadException 4, ImageConvertor 10, MediaProbe 9. ImageConvertor/HTTP tests skip if ext-gd missing; HTTP tests also skip without ext-curl; MediaProbe ffprobe tests skip if ffprobe missing. `HttpUploadIntegrationTest` spawns `php -S` on a local port with `tests/fixtures/upload_server.php` and uploads real files via curl (tests full `process()` success/deferred/failed/mismatch paths).
 
 ## Wiring into a project
 
@@ -163,12 +186,52 @@ Current status: **89 tests, 318 assertions — all pass** (PHPUnit 10.5.64, PHP 
 
 ## Status / TODO / integrations
 
-- Companion Arris packages: `karelwintersky/arris.entity.file` (`/var/www.arris/Arris.Entity.File/`), `karelwintersky/arris.php-file-download` (`/var/www.arris/Arris.Toolkit.FileDownload/`). The full package→directory map lives in the global `~/.config/opencode/AGENTS.md`.
-- README has drifted from the code in places: mentions `FileUploadErrorCode`/`FileUploadErrorMessages` class names (actual: `ErrorCode`/`ErrorMessages`), `ImageConvertor::from()->toWebP()` fluent API (actual: constructor + `setTargetFormat`), and `MediaProbe::probe` returning `null` (actual: `false`). Trust the source, not the README.
+- Companion Arris packages: `karelwintersky/arris.entity.file` (`/var/www.arris/Arris.Entity.File/`), `karelwintersky/arris.php-file-download` (`/var/www.arris/Arris.Toolkit.FileDownload/`), optional `karelwintersky/arris.toolkit.mimetypes` (`/var/www.arris/Arris.Toolkit.MimeTypes/`, in composer `suggest` for custom generators). The full package→directory map lives in the global `~/.config/opencode/AGENTS.md`.
+- **PHP-FPM only for now (documented limitation / TODO for long-running workers):** `FileUpload::$defaultConfig` (static, mutated by `setDefaultConfig()`/`applyOption()`) and `ErrorMessages::$locale`/`$overrides` (static, locale mutated in `resolveErrors()`; overrides not locale-scoped) are process-global. On PHP-FPM this is per-request safe. For Octane/Swoole/RoadRunner/queues, need per-instance config/translator (or explicit reset between requests), pass locale explicitly to `ErrorMessages::resolve()`, and avoid runtime mutations of global defaults.
+- HEIC and video conversion are intentionally not built-in: use `setConversionCallback()` with a `ConversionRequest → ConversionResult` custom converter (replaces built-in entirely) and/or `setDeferredConversionMimeTypes([...])` to save original with `conversionStatus=deferred` / `CONVERSION_DEFERRED` and convert later (e.g. cron). Built-in unsupported pairs return soft `conversionStatus=failed` / `CONVERSION_UNSUPPORTED` with original saved; upload itself still succeeds.
+- README was updated for 0.4.3–0.4.7 (default generator, MimeTypes `suggest`, conversion DTOs/deferred, MediaProbe false/timeout, ErrorCode names, ImageConvertor API). Trust the source on remaining minor drift.
 
 ---
 
 ## History (changelog)
+
+### 0.4.3 — safe default filename generator + MimeMap
+
+- Added `MimeMap` (compact MIME normalization/extension map; unknown/`application/octet-stream` → `dat`, aliases jpg/pjpeg/x-png/x-bmp/x-ms-bmp).
+- Default `generateFilename()` now uses `date('Y_m_d_') . '_' . uniqid(more_entropy: true) . '.' . ext` with ext from actual MIME (`$source->extension`/`MimeMap`), not client filename; fallback sanitized original extension only if MIME is null; collision suffix `_N`. Custom `filenameGenerator` still takes `FileUploadResult $source`.
+- `uploaded()`/`ensureUploadedResult()` populate `FileUploadResult->extension` from detected MIME; `detectMimeType()` normalizes MIME via `MimeMap`; `allowedMimeTypes` comparison normalized.
+- `composer.json` `suggest` adds `karelwintersky/arris.toolkit.mimetypes`; README documents optional MimeTypes usage + built-in default.
+- Tests: +MimeMapTest (5) +3 default generator tests; 97 tests / 351 assertions.
+
+### 0.4.4 — Conversion DTOs, custom converter, deferred conversion, safe pipeline
+
+- Added `ConversionRequest` (readonly: source `FileUploadResult`, targetMimeType, quality, targetTempPath, force), `ConversionResult` (mimeType, extension, ?ErrorCode; `applied`/`deferred`/`failed`; `isSuccess`/`isDeferred`), `ConversionStatus` enum (`not_requested|applied|deferred|failed`).
+- `ErrorCode` + `CONVERSION_DEFERRED`, `CONVERSION_UNSUPPORTED` (+ ru/en ErrorMessages); `FileUploadResult` + `conversionStatus: ?ConversionStatus`, `conversionErrorCode: ?ErrorCode` (in `toArray`/`toJson` as values); `toJson` uses `JSON_INVALID_UTF8_SUBSTITUTE`.
+- `FileUpload`: public conversion API wired: `applyOption`/`applyConfig`/`validOptions` + `setConversionCallback(callable)` + `setDeferredConversionMimeTypes(array)`; callback replaces built-in with NO fallback and receives `ConversionRequest`; exceptions/non-`ConversionResult` become soft `CONVERSION_FAILED`.
+- Rewrote `process()`: reads source `tmp_name` directly; converts into unique temp in targetPath (`.upload_<random>.tmp`), atomic `rename()` on success; on deferred/failed deletes temp and saves original via `move_uploaded_file()` under returned old mime/extension; upload `isSuccess=true`, `errors=[]`, status/code in result; built-in unsupported pair → `CONVERSION_UNSUPPORTED`; video/HEIC deferred via list/callback or soft-failed.
+- Fixed `validate()`: sets `$validated=true` on success/reset on failure (previously dead branch + double custom validators on validate()+process()); actual `filesize(tmp_name)` used; custom validator `Throwable` caught into `ErrorCode::EXCEPTION`; `uploaded()` resets validated; `process()` throws `FileUploadException` only at exit (no double-wrap of its own exception), preserves previous exception.
+- `ImageConvertor`: static `supportsSourceMime/supportsTargetMime/supportsConversion`, canonical MIME normalization (`image/bmp`/aliases), target matching canonical.
+- Tests: +ConversionTest (6); 103 tests / 397 assertions.
+
+### 0.4.5 — MediaProbe hardening
+
+- Replaced shell `exec()` with `proc_open()` argument array (`bypass_shell`), `realpath()` absolute path (prevents leading-dash option injection), timeout (default 10s, `probe($filepath, $timeout)`), output cap 10 MB, `proc_terminate` on timeout/overflow, malformed JSON returns `false` (catches `JsonException`; class no longer throws), handles missing ffprobe.
+- Tests: +2 MediaProbe tests (leading-dash filename, invalid timeout); 9 MediaProbe tests.
+
+### 0.4.6 — hardening fixes
+
+- `ImageConvertor` pixel limit guard (`setMaxPixels`/`getMaxPixels`, default 40M) via `getimagesize()` before `imagecreatefrom*`; test added.
+- `FileUpload::setTargetPath()`/`applyOption('targetPath')`: rejects empty/whitespace path via `InvalidArgumentException` (previously produced `/`); test added.
+- `Helper::getUploadLimits()`: `0` in php.ini treated as unlimited (`PHP_INT_MAX`) when computing `REAL_MAX_SIZE`/`IS_WRONG_SIZE`.
+- `FileUploadResult`: `JSON_INVALID_UTF8_SUBSTITUTE` in `toJson`; tests for conversion fields/invalid UTF-8.
+- Tests: 107 tests / 405 assertions.
+
+### 0.4.7 — HTTP integration tests + docs
+
+- Added `tests/HttpUploadIntegrationTest.php` (10 tests) + `tests/fixtures/upload_server.php`: spawns `php -S` on local free port, uploads real files via curl; covers JPEG-named-.webp no-conversion→`.jpg`, JPEG-named-.webp→PNG conversion, WebP-named-.jpeg→JPG, deferred list, deferred callback, failed callback soft error, unsupported target soft error, custom converter applied, validate()+process() validator single call, validator exception not escaping `uploaded()`.
+- Removed unused private `changeExtension()` (replaced by result-extension rename).
+- README updated: default generator, MimeTypes suggest, conversion DTO/deferred API, ErrorCode names, ImageConvertor actual API + max pixels, MediaProbe timeout/false, new FileUploadResult/options fields.
+- Full suite: 119 tests / 501 assertions (PHP 8.2.30; verified PHP 8.4.28 in Docker).
 
 ### Generator rework + source descriptor (2026-09-18)
 
@@ -190,4 +253,4 @@ The previous AGENTS.md was an untracked draft (never committed; identical copy i
 
 ### Package history (from git commits, 0.0.1 → 0.3.0)
 
-`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` (HEAD). Initial commit is pre-0.0.1.
+`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` (HEAD). Initial commit is pre-0.0.1.

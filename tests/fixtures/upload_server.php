@@ -1,0 +1,124 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../../vendor/autoload.php';
+
+use Arris\Toolkit\FileUpload;
+use Arris\Toolkit\FileUpload\ConversionRequest;
+use Arris\Toolkit\FileUpload\ConversionResult;
+use Arris\Toolkit\FileUpload\ErrorCode;
+use Arris\Toolkit\FileUpload\ImageConvertor;
+use Arris\Toolkit\FileUpload\MimeMap;
+
+header('Content-Type: application/json; charset=utf-8');
+
+$targetDir = getenv('FILEUPLOAD_TEST_TARGET_DIR');
+if ($targetDir === false || $targetDir === '') {
+    http_response_code(500);
+    echo json_encode(['serverError' => 'FILEUPLOAD_TEST_TARGET_DIR is not set']);
+    return;
+}
+
+if (empty($_FILES['file'])) {
+    http_response_code(400);
+    echo json_encode(['serverError' => 'no uploaded file']);
+    return;
+}
+
+$scenario = $_POST['scenario'] ?? 'plain';
+
+$upload = FileUpload::fromFile($_FILES['file'])
+    ->setTargetPath($targetDir)
+    ->allowMimeTypes(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'video/mp4', 'video/webm']);
+
+switch ($scenario) {
+    case 'same_jpeg':
+        $upload->setTargetMimeType('image/jpeg', 90);
+        break;
+
+    case 'convert_png':
+        $upload->setTargetMimeType('image/png', 90);
+        break;
+
+    case 'convert_jpeg':
+        $upload->setTargetMimeType('image/jpeg', 90);
+        break;
+
+    case 'defer_list':
+        $upload->setTargetMimeType('image/webp', 90)
+            ->setDeferredConversionMimeTypes(['image/jpeg']);
+        break;
+
+    case 'defer_callback':
+        $upload->setTargetMimeType('image/webp', 90)
+            ->setConversionCallback(
+                static fn(ConversionRequest $request): ConversionResult => ConversionResult::deferred($request->source)
+            );
+        break;
+
+    case 'fail_callback':
+        $upload->setTargetMimeType('image/webp', 90)
+            ->setConversionCallback(
+                static fn(ConversionRequest $request): ConversionResult => ConversionResult::failed(
+                    $request->source,
+                    ErrorCode::CONVERSION_FAILED
+                )
+            );
+        break;
+
+    case 'unsupported_target':
+        $upload->setTargetMimeType('image/avif', 90);
+        break;
+
+    case 'custom_convert':
+        $upload->setTargetMimeType('image/png', 90)
+            ->setConversionCallback(
+                static function (ConversionRequest $request): ConversionResult {
+                    $ok = (new ImageConvertor($request->source->tmpName))
+                        ->setTargetFormat($request->targetMimeType)
+                        ->setQuality($request->quality)
+                        ->convert($request->targetTempPath);
+
+                    return $ok
+                        ? ConversionResult::applied(
+                            $request->targetMimeType,
+                            MimeMap::extensionFor($request->targetMimeType)
+                        )
+                        : ConversionResult::failed($request->source, ErrorCode::CONVERSION_FAILED);
+                }
+            );
+        break;
+}
+
+if ($scenario === 'validate_then_process') {
+    $validatorCalls = 0;
+    $upload->setTargetMimeType('image/png', 90)
+        ->addValidator(static function (array $file) use (&$validatorCalls): bool {
+            $validatorCalls++;
+            return true;
+        });
+
+    $upload->validate();
+    $result = $upload->process();
+
+    echo json_encode([
+        'validatorCalls' => $validatorCalls,
+        'result' => json_decode($result->toJson(), true),
+    ]);
+    return;
+}
+
+if ($scenario === 'validator_throw') {
+    $upload->addValidator(static function (array $file): bool {
+        throw new \RuntimeException('validator boom');
+    });
+
+    $result = $upload->uploaded();
+    echo $result->toJson(true);
+    return;
+}
+
+$result = $upload->process();
+
+echo $result->toJson(true);

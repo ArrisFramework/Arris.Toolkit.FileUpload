@@ -113,23 +113,26 @@ $upload = FileUpload::fromFile($_FILES['photo'], 0)
 
 ### Генератор имени файла (`filenameGenerator`)
 
-Рекомендуемый генератор (:
+По умолчанию библиотека генерирует имя сама: `date('Y_m_d_') . '_' . uniqid(more_entropy: true)` + расширение по **фактическому MIME** (`$source->mimeType` / `$source->extension`) через встроенный `MimeMap`. Для неизвестного MIME/`application/octet-stream` используется расширение `dat`. Оригинальное имя и расширение клиента в дефолтном режиме больше не используются.
+
+Если нужна более полная карта MIME-типов (например, `heic`, `mp4`, `webm` и редкие форматы), можно установить `karelwintersky/arris.toolkit.mimetypes` (указан в `suggest` в `composer.json`) и использовать её в кастомном генераторе:
 
 ```php
+use Arris\Toolkit\FileUpload\MimeMap;
+
 FileUpload::setDefaultConfig([
     'allowedMimeTypes'  =>  ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'video/mp4', 'video/webm'],
     'filenameGenerator' =>  function (FileUploadResult $source) {
-        $extension
-            = !is_null($source->mimeType)
+        $extension = $source->mimeType !== null
             ? MimeTypes::fromType($source->mimeType)
-            : strtolower((string)pathinfo($source->relativePath ?: $source->originalName ?: '', PATHINFO_EXTENSION));
+            : MimeMap::sanitizeExtension((string)pathinfo($source->relativePath ?: $source->originalName ?: '', PATHINFO_EXTENSION));
 
         if ($extension === 'jpeg') {
             $extension = 'jpg';
         }
 
         $uuid = uniqid(more_entropy: true);
-        $dt = date("Y_m_d_");
+        $dt = date('Y_m_d_');
         return $dt . '_' . $uuid . ($extension ? '.' . $extension : '');
     }
 ]);
@@ -230,15 +233,18 @@ $filenameGenerator = function (FileUploadResult $source) {
    `uploaded()`; если вызывался только `validate()` — собирает дескриптор из
    провалидированного файла; иначе — запускает `uploaded()`.
 2. Генератор вызывается **до** `move_uploaded_file()` и до конверсии.
-3. Если генератор не установлен — дефолт: исходное имя, а при коллизии имени в
-   `targetPath` — `name_1.ext`, `name_2.ext`, ...
+3. Если генератор не установлен — дефолт: дата + `uniqid(more_entropy: true)` +
+   расширение по фактическому MIME (`$source->extension` / `MimeMap`), при
+   совпадении имени — суффикс `_N`.
 
 #### Примечания
 
 - Генератор возвращает **только имя файла**, без `targetPath`.
-- При заданной конверсии (`targetMimeType`) библиотека сама подменит расширение
-  через `changeExtension()` (например `image/jpeg` → `.jpg`) — возвращать итоговое
+- При заданной конверсии библиотека переименует файл по `mimeType`/`extension` из
+  `ConversionResult` (например `image/jpeg` → `.jpg`) — возвращать итоговое
   расширение целевого формата в генераторе не требуется.
+- `$source->extension` заполняется уже на стадии `uploaded()` по фактическому MIME
+  (через `MimeMap`), поэтому ему можно доверять больше, чем расширению из имени.
 - Возвращённое значение не проходит санитизацию: для безопасного имени (без `/`,
   `..`, спецсимволов) нормализуйте его внутри генератора.
 - MIME-детект выполняется один раз на экземпляр и кэшируется (`detectMimeType()`);
@@ -328,15 +334,51 @@ $upload->setTargetMimeType('image/jpeg', 75, true);
 
 ### Кастомный конвертер
 
+Кастомный конвертер (`conversionCallback` / `setConversionCallback()`) **полностью заменяет** встроенный `ImageConvertor` — фолбэка на встроенный нет. Он получает `ConversionRequest` (с `FileUploadResult $source`, `targetMimeType`, `quality`, `targetTempPath`, `force`) и возвращает `ConversionResult`:
+
+- `ConversionResult::applied($mimeType, $extension)` — конвертация выполнена, файл записан в `$request->targetTempPath`;
+- `ConversionResult::deferred($request->source)` — конверсия отложена (файл сохраняется как оригинал, `isSuccess = true`, `conversionStatus = deferred`, `conversionErrorCode = CONVERSION_DEFERRED`);
+- `ConversionResult::failed($request->source, ErrorCode::CONVERSION_FAILED)` — ошибка конвертации, но не ошибка загрузки: оригинал сохраняется, `conversionStatus = failed`, код в `conversionErrorCode`.
+
 ```php
-FileUpload::applyOption('conversionCallback', function (
-    string $sourcePath,
-    string $targetPath,
-    string $targetMime,
-    int $quality
-): bool {
-    return copy($sourcePath, $targetPath);
+use Arris\Toolkit\FileUpload\ConversionRequest;
+use Arris\Toolkit\FileUpload\ConversionResult;
+use Arris\Toolkit\FileUpload\ErrorCode;
+
+$upload->setConversionCallback(function (ConversionRequest $request): ConversionResult {
+    $source = $request->source;
+
+    // HEIC обрабатывается отдельным конвертером/кроном
+    if ($source->mimeType === 'image/heic') {
+        return ConversionResult::deferred($source);
+    }
+
+    $ok = (new ImageConvertor($source->tmpName))
+        ->setTargetFormat($request->targetMimeType)
+        ->setQuality($request->quality)
+        ->convert($request->targetTempPath);
+
+    return $ok
+        ? ConversionResult::applied($request->targetMimeType, MimeMap::extensionFor($request->targetMimeType))
+        : ConversionResult::failed($source, ErrorCode::CONVERSION_FAILED);
 });
+```
+
+### Отложенная конверсия (`deferredConversionMimeTypes`)
+
+Если нужно оставить встроенный конвертер для обычных изображений, а HEIC/видео откладывать на потом:
+
+```php
+$upload->setTargetMimeType('image/jpeg', 85)
+    ->setDeferredConversionMimeTypes(['image/heic', 'video/mp4', 'video/webm']);
+```
+
+Для таких source MIME конвертер не вызывается, оригинал сохраняется с расширением по фактическому MIME, загрузка успешна, в результате:
+
+```php
+$result->isSuccess;            // true
+$result->conversionStatus;     // ConversionStatus::DEFERRED
+$result->conversionErrorCode;  // ErrorCode::CONVERSION_DEFERRED
 ```
 
 ### Поддерживаемые форматы
@@ -353,7 +395,7 @@ FileUpload::applyOption('conversionCallback', function (
 
 ### Коды ошибок
 
-Каждая ошибка имеет код `FileUploadErrorCode` (backed enum). Доступны через `getErrorStack()`:
+Каждая ошибка имеет код `ErrorCode` (backed enum). Доступны через `getErrorStack()`:
 
 ```php
 $stack = $upload->getErrorStack();
@@ -369,7 +411,7 @@ foreach ($stack as $entry) {
 
 ### Трансляция сообщений
 
-`getErrors()` возвращает массив человекочитаемых строк (через `FileUploadErrorMessages`):
+`getErrors()` возвращает массив человекочитаемых строк (через `ErrorMessages`):
 
 ```php
 $errors = $upload->getErrors();
@@ -492,6 +534,8 @@ foreach ($photoKeys as $photoId) {
 | `height` | `int\|null` | Высота (image/*) |
 | `tmpName` | `string\|null` | Временный путь (`tmp_name`) исходного файла; заполнен на стадии `uploaded` |
 | `relativePath` | `string\|null` | Путь, как его передал клиент (`$_FILES[*]['full_path']`); для обычной загрузки = `originalName` |
+| `conversionStatus` | `ConversionStatus\|null` | Статус конверсии: `not_requested`, `applied`, `deferred`, `failed` |
+| `conversionErrorCode` | `ErrorCode\|null` | Код причины, почему конверсия не выполнена (для `deferred`/`failed`) |
 
 ```php
 // Сериализация
@@ -515,6 +559,8 @@ $result->toArray();     // PHP массив
 | `targetMimeType` | `string` | Целевой MIME-тип для конверсии |
 | `targetImageQuality` | `int` | Качество конверсии (0-100) |
 | `locale` | `string` | Локаль для сообщений ошибок (`'ru'` или `'en'`) |
+| `conversionCallback` | `callable` | Кастомный конвертер `fn(ConversionRequest): ConversionResult` (заменяет встроенный) |
+| `deferredConversionMimeTypes` | `array` | MIME-типы, конверсия для которых откладывается (файл сохраняется как есть) |
 
 ## Вспомогательные классы
 
@@ -522,25 +568,18 @@ $result->toArray();     // PHP массив
 
 ### ImageConvertor
 
-Конвертирует изображения между форматами (GD). Fluent API:
+Конвертирует изображения между форматами (GD):
 
 ```php
 use Arris\Toolkit\FileUpload\ImageConvertor;
 
-ImageConvertor::from('/path/to/photo.jpg')
-    ->toWebP(quality: 85)
-    ->save('/path/to/output/');
-
-ImageConvertor::from('/path/to/photo.jpg')
-    ->toPng(compression: 9)
-    ->save('/path/to/output/');
-
-ImageConvertor::from('/path/to/photo.gif')
-    ->toPng(preserveAlpha: true)
-    ->save('/path/to/output/');
+$ok = (new ImageConvertor('/path/to/photo.jpg'))
+    ->setTargetFormat('image/webp')
+    ->setQuality(85)
+    ->convert('/path/to/output/photo.webp');
 ```
 
-Поддерживаемые конверсии: JPEG, PNG, GIF, WebP, BMP → JPEG/PNG/GIF/WebP.
+Поддерживаемые конверсии: JPEG, PNG, GIF, WebP, BMP → JPEG/PNG/GIF/WebP. Перед декодированием проверяется лимит пикселей (защита от decompression bomb, по умолчанию 40 млн; настраивается через `ImageConvertor::setMaxPixels()`).
 
 ### MediaProbe
 
@@ -549,17 +588,15 @@ ImageConvertor::from('/path/to/photo.gif')
 ```php
 use Arris\Toolkit\FileUpload\MediaProbe;
 
-$info = MediaProbe::probe('/path/to/video.mp4');
+$info = MediaProbe::probe('/path/to/video.mp4'); // второй аргумент — таймаут, по умолчанию 10 сек
 
-echo $info->width;     // 1920
-echo $info->height;    // 1080
-echo $info->codec;     // "h264"
-echo $info->duration;  // 125.4
-echo $info->isVideo;   // true
-echo $info->isAudio;   // false
+echo $info->width;        // 1920
+echo $info->height;       // 1080
+echo $info->videoCodec;   // "h264"
+echo $info->duration;     // 125.4
 ```
 
-Возвращает `MediaProbeResult` (readonly value object) или `null` при ошибке.
+Возвращает `MediaProbeResult` (readonly value object) или `false` при ошибке. `ffprobe` вызывается через `proc_open` с массивом аргументов (без shell), абсолютным путём через `realpath()` и таймаутом; исключений не выбрасывает.
 
 ### Helper
 

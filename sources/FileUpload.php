@@ -966,25 +966,4 @@ class FileUpload
         return [null, null];
     }
 
-    /**
-     * @param string $filename
-     * @param string $mimeType
-     * @return string
-     */
-    private function changeExtension(string $filename, string $mimeType): string
-    {
-        $fileInfo = pathinfo($filename);
-        $filenameWithoutExt = $fileInfo['filename'];
-
-        $extension = match($mimeType) {
-            'image/jpeg', 'image/jpg' => 'jpg',
-            'image/png' => 'png',
-            'image/gif' => 'gif',
-            'image/webp' => 'webp',
-            default => $fileInfo['extension'] ?? 'img'
-        };
-
-        return $filenameWithoutExt . '.' . $extension;
-    }
-
 }
