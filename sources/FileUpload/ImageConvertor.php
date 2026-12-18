@@ -16,7 +16,7 @@ class ImageConvertor
     ];
 
     private static array $sourceMimeLoaders = [
-        'image/jpeg',
+        'image/jpeg'    => 'imagecreatefromjpeg',
         'image/jpg'     => 'imagecreatefromjpeg',
         'image/png'     => 'imagecreatefrompng',
         'image/gif'     => 'imagecreatefromgif',

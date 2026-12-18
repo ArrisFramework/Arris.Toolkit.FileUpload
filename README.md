@@ -113,6 +113,30 @@ $upload = FileUpload::fromFile($_FILES['photo'], 0)
 
 ### Генератор имени файла (`filenameGenerator`)
 
+Рекомендуемый генератор (:
+
+```php
+FileUpload::setDefaultConfig([
+    'allowedMimeTypes'  =>  ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'video/mp4', 'video/webm'],
+    'filenameGenerator' =>  function (FileUploadResult $source) {
+        $extension
+            = !is_null($source->mimeType)
+            ? MimeTypes::fromType($source->mimeType)
+            : strtolower((string)pathinfo($source->relativePath ?: $source->originalName ?: '', PATHINFO_EXTENSION));
+
+        if ($extension === 'jpeg') {
+            $extension = 'jpg';
+        }
+
+        $uuid = uniqid(more_entropy: true);
+        $dt = date("Y_m_d_");
+        return $dt . '_' . $uuid . ($extension ? '.' . $extension : '');
+    }
+]);
+```
+
+
+
 Генератор решает, какое имя (без пути) получит сохраняемый файл внутри `targetPath`.
 Устанавливается тремя способами: в `setDefaultConfig(...)`, через
 `applyOption('filenameGenerator', ...)` или fluent `setFilenameGenerator(callable)`.

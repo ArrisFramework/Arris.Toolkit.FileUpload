@@ -706,11 +706,11 @@ class FileUpload
 
     private function generateFilename(FileUploadResult $source): string
     {
-        $originalName = $source->originalName ?? '';
-
         if ($this->filenameGenerator !== null) {
             return ($this->filenameGenerator)($source);
         }
+
+        $originalName = $source->originalName ?? '';
 
         $targetFile = $this->targetPath . $originalName;
 
