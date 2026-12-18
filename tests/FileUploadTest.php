@@ -5,6 +5,7 @@ namespace Arris\Toolkit\Tests;
 use Arris\Toolkit\FileUpload;
 use Arris\Toolkit\FileUpload\ErrorCode;
 use Arris\Toolkit\FileUpload\ErrorMessages;
+use Arris\Toolkit\FileUpload\Helper;
 use Arris\Toolkit\FileUploadException;
 use Arris\Toolkit\FileUploadResult;
 use InvalidArgumentException;
@@ -737,10 +738,16 @@ class FileUploadTest extends TestCase
         $uploadedResultProp->setAccessible(true);
         $detectedMimeProp = $reflection->getProperty('detectedMimeType');
         $detectedMimeProp->setAccessible(true);
+        $isProcessedProp = $reflection->getProperty('isProcessed');
+        $isProcessedProp->setAccessible(true);
+        $processedResultProp = $reflection->getProperty('processedResult');
+        $processedResultProp->setAccessible(true);
 
-        // Populate caches via reflection (simulating a prior uploaded() call)
+        // Populate caches via reflection (simulating a prior uploaded()/process() call)
         $uploadedResultProp->setValue($upload, new FileUploadResult(isSuccess: true, stage: FileUploadResult::STAGE_UPLOADED));
         $detectedMimeProp->setValue($upload, 'image/jpeg');
+        $isProcessedProp->setValue($upload, true);
+        $processedResultProp->setValue($upload, new FileUploadResult(isSuccess: true, stage: FileUploadResult::STAGE_PROCESSED));
 
         $newUpload = $upload->withFile([
             'name' => 'new.png',
@@ -752,8 +759,92 @@ class FileUploadTest extends TestCase
 
         $this->assertNull($uploadedResultProp->getValue($newUpload));
         $this->assertNull($detectedMimeProp->getValue($newUpload));
+        $this->assertFalse($isProcessedProp->getValue($newUpload));
+        $this->assertNull($processedResultProp->getValue($newUpload));
+        $this->assertFalse($newUpload->isProcessed());
         // Original instance untouched
         $this->assertNotNull($uploadedResultProp->getValue($upload));
         $this->assertNotNull($detectedMimeProp->getValue($upload));
+    }
+
+    public function testUploadedMapsPhpUploadErrorCodeAndLastError(): void
+    {
+        $cases = [
+            [UPLOAD_ERR_INI_SIZE, ErrorCode::UPLOAD_ERR_INI_SIZE],
+            [UPLOAD_ERR_NO_FILE, ErrorCode::UPLOAD_ERR_NO_FILE],
+            [UPLOAD_ERR_PARTIAL, ErrorCode::UPLOAD_ERR_PARTIAL],
+        ];
+
+        foreach ($cases as [$phpError, $expectedCode]) {
+            $upload = FileUpload::fromFile([
+                'name' => 'file.bin',
+                'type' => 'application/octet-stream',
+                'tmp_name' => '',
+                'error' => $phpError,
+                'size' => 0,
+            ]);
+
+            $result = $upload->uploaded();
+
+            $this->assertFalse($result->isSuccess);
+            $stack = $upload->getErrorStack();
+            $this->assertSame($expectedCode, $stack[0]['code']);
+            $this->assertNotNull($result->lastError);
+            $this->assertSame($result->errors[0], $result->lastError);
+        }
+
+        $empty = FileUpload::fromFile([]);
+        $emptyResult = $empty->uploaded();
+        $this->assertSame(ErrorCode::FILE_NOT_SET, $empty->getErrorStack()[0]['code']);
+        $this->assertSame($emptyResult->errors[0], $emptyResult->lastError);
+    }
+
+    public function testNegativeMaxFileSizeFallsBackToIniLimit(): void
+    {
+        $upload = FileUpload::fromFile([]);
+        $upload->setMaxFileSize(-1);
+
+        $reflection = new \ReflectionClass($upload);
+        $prop = $reflection->getProperty('maxFileSize');
+        $prop->setAccessible(true);
+
+        $ini = Helper::getIniValue('upload_max_filesize');
+        $expected = $ini > 0 ? $ini : PHP_INT_MAX;
+        $this->assertSame($expected, $prop->getValue($upload));
+    }
+
+    public function testInvalidMaxFileSizeOptionFallsBackToIniLimit(): void
+    {
+        FileUpload::setDefaultConfig(['maxFileSize' => 'not-a-number']);
+        $upload = FileUpload::fromFile([]);
+
+        $reflection = new \ReflectionClass($upload);
+        $prop = $reflection->getProperty('maxFileSize');
+        $prop->setAccessible(true);
+
+        $ini = Helper::getIniValue('upload_max_filesize');
+        $expected = $ini > 0 ? $ini : PHP_INT_MAX;
+        $this->assertSame($expected, $prop->getValue($upload));
+    }
+
+    public function testTargetImageQualityIsClampedFromConfig(): void
+    {
+        $file = [
+            'name' => 'test.jpg',
+            'type' => 'image/jpeg',
+            'tmp_name' => '/tmp/phpXXXXXX',
+            'error' => UPLOAD_ERR_OK,
+            'size' => 100,
+        ];
+
+        $reflection = new \ReflectionClass(FileUpload::class);
+        $prop = $reflection->getProperty('targetImageQuality');
+        $prop->setAccessible(true);
+
+        $high = new FileUpload($file, null, ['targetImageQuality' => 150]);
+        $this->assertSame(100, $prop->getValue($high));
+
+        $low = new FileUpload($file, null, ['targetImageQuality' => -10]);
+        $this->assertSame(0, $prop->getValue($low));
     }
 }

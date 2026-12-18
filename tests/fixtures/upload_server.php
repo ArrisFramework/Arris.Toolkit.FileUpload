@@ -28,6 +28,12 @@ if (empty($_FILES['file'])) {
 
 $scenario = $_POST['scenario'] ?? 'plain';
 
+// Имитируем подменённый клиентом/тестом размер в $_FILES: библиотека должна
+// брать фактический размер с диска.
+if ($scenario === 'fake_client_size') {
+    $_FILES['file']['size'] = 1;
+}
+
 $upload = FileUpload::fromFile($_FILES['file'])
     ->setTargetPath($targetDir)
     ->allowMimeTypes(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'video/mp4', 'video/webm']);
@@ -89,6 +95,61 @@ switch ($scenario) {
                 }
             );
         break;
+
+    case 'fixed_generator':
+        $upload->setFilenameGenerator(static fn(): string => 'fixed_name.jpg');
+        break;
+
+    case 'fake_client_size':
+        $validatorSawSize = null;
+        $upload->addValidator(static function (array $file) use (&$validatorSawSize): bool {
+            $validatorSawSize = $file['size'];
+            return $file['size'] > 1;
+        });
+
+        $uploaded = $upload->uploaded();
+        $processed = $upload->process();
+
+        echo json_encode([
+            'uploaded' => json_decode($uploaded->toJson(), true),
+            'processed' => json_decode($processed->toJson(), true),
+            'validatorSawSize' => $validatorSawSize,
+        ]);
+        return;
+
+    case 'validator_fail_then_process':
+        $validatorCalls = 0;
+        $upload->addValidator(static function (array $file) use (&$validatorCalls): string {
+            $validatorCalls++;
+            return 'validator-failed';
+        });
+
+        $uploaded = $upload->uploaded();
+        $processed = $upload->process();
+
+        echo json_encode([
+            'validatorCalls' => $validatorCalls,
+            'uploaded' => json_decode($uploaded->toJson(), true),
+            'processed' => json_decode($processed->toJson(), true),
+        ]);
+        return;
+
+    case 'validate_fail_then_process':
+        $validatorCalls = 0;
+        $upload->addValidator(static function (array $file) use (&$validatorCalls): string {
+            $validatorCalls++;
+            return 'validator-failed';
+        });
+
+        $valid = $upload->validate();
+        $processed = $upload->process();
+
+        echo json_encode([
+            'validatorCalls' => $validatorCalls,
+            'valid' => $valid,
+            'processed' => json_decode($processed->toJson(), true),
+        ]);
+        return;
 }
 
 if ($scenario === 'validate_then_process') {

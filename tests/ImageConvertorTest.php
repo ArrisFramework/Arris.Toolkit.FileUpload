@@ -200,4 +200,45 @@ class ImageConvertorTest extends TestCase
         $this->assertSame($converter, $converter->setTargetFormat('image/webp'));
         $this->assertSame($converter, $converter->setQuality(85));
     }
+
+    public function testSetQualityClampsToRange(): void
+    {
+        $converter = new ImageConvertor('/nonexistent.jpg');
+        $reflection = new \ReflectionClass($converter);
+        $prop = $reflection->getProperty('quality');
+        $prop->setAccessible(true);
+
+        $converter->setQuality(150);
+        $this->assertSame(100, $prop->getValue($converter));
+
+        $converter->setQuality(-10);
+        $this->assertSame(0, $prop->getValue($converter));
+    }
+
+    public function testConvertInvalidImageDoesNotEmitWarnings(): void
+    {
+        $source = $this->tempDir . '/broken.jpg';
+        file_put_contents($source, "\xFF\xD8\xFFnot-a-real-jpeg");
+
+        $warnings = [];
+        set_error_handler(static function (int $errno, string $errstr) use (&$warnings): bool {
+            if (!(error_reporting() & $errno)) {
+                return false;
+            }
+            $warnings[] = $errstr;
+            return true;
+        });
+
+        try {
+            $result = (new ImageConvertor($source))
+                ->setTargetFormat('image/png')
+                ->convert($this->tempDir . '/out.png');
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertFalse($result);
+        $this->assertSame([], $warnings);
+        $this->assertFileDoesNotExist($this->tempDir . '/out.png');
+    }
 }

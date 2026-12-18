@@ -7,6 +7,7 @@ use Arris\Toolkit\FileUpload\ConversionResult;
 use Arris\Toolkit\FileUpload\ConversionStatus;
 use Arris\Toolkit\FileUpload\ErrorCode;
 use Arris\Toolkit\FileUpload\ErrorMessages;
+use Arris\Toolkit\FileUpload\Helper;
 use Arris\Toolkit\FileUpload\ImageConvertor;
 use Arris\Toolkit\FileUpload\MimeMap;
 use InvalidArgumentException;
@@ -39,6 +40,9 @@ class FileUpload
     private bool $throwExceptions = false;
     private ?int $fileIndex = null;
     private bool $validated = false;
+    private bool $validationFailed = false;
+    private bool $isProcessed = false;
+    private ?FileUploadResult $processedResult = null;
 
     /**
      * Кэш результата uploaded(): используется в process() как дескриптор
@@ -156,15 +160,15 @@ class FileUpload
     {
         match($name) {
             'targetPath'        =>  self::$defaultConfig['targetPath'] = self::normalizeTargetPath((string)$value),
-            'allowedMimeTypes'  =>  self::$defaultConfig['allowedMimeTypes'] = $value,
-            'maxFileSize'       =>  self::$defaultConfig['maxFileSize'] = $value,
+            'allowedMimeTypes'  =>  self::$defaultConfig['allowedMimeTypes'] = is_array($value) ? $value : [],
+            'maxFileSize'       =>  self::$defaultConfig['maxFileSize'] = self::normalizeMaxFileSize($value),
             'minFileSize'       =>  self::$defaultConfig['minFileSize'] = $value,
             'filenameGenerator' =>  self::$defaultConfig['filenameGenerator'] = is_callable($value) ? $value : null,
             'throwExceptions'   =>  self::$defaultConfig['throwExceptions'] = (bool)$value,
             'validators'        =>  self::$defaultConfig['validators'] = is_array($value) ? $value : [],
             'targetMimeType'    =>  self::$defaultConfig['targetMimeType'] = $value,
-            'targetImageQuality'=>  self::$defaultConfig['targetImageQuality'] = $value,
-            'locale'            =>  self::$defaultConfig['locale'] = $value,
+            'targetImageQuality'=>  self::$defaultConfig['targetImageQuality'] = self::normalizeQuality($value),
+            'locale'            =>  self::$defaultConfig['locale'] = (string)$value,
             'conversionCallback'=>  self::$defaultConfig['conversionCallback'] = is_callable($value) ? $value : null,
             'deferredConversionMimeTypes' => self::$defaultConfig['deferredConversionMimeTypes'] =
                 is_array($value) ? array_values(array_map(
@@ -186,12 +190,12 @@ class FileUpload
             $this->setTargetPath($config['targetPath']);
         }
 
-        if (isset($config['allowedMimeTypes'])) {
+        if (isset($config['allowedMimeTypes']) && is_array($config['allowedMimeTypes'])) {
             $this->allowMimeTypes($config['allowedMimeTypes']);
         }
 
         if (isset($config['maxFileSize'])) {
-            $this->setMaxFileSize($config['maxFileSize']);
+            $this->setMaxFileSize(self::normalizeMaxFileSize($config['maxFileSize']));
         }
 
         if (isset($config['minFileSize'])) {
@@ -219,11 +223,11 @@ class FileUpload
         }
 
         if (isset($config['targetImageQuality'])) {
-            $this->targetImageQuality = $config['targetImageQuality'];
+            $this->targetImageQuality = self::normalizeQuality($config['targetImageQuality']);
         }
 
         if (isset($config['locale'])) {
-            $this->locale = $config['locale'];
+            $this->locale = (string)$config['locale'];
         }
 
         if (isset($config['conversionCallback']) && is_callable($config['conversionCallback'])) {
@@ -296,13 +300,28 @@ class FileUpload
         $this->errorStack = [];
         $this->uploadedResult = null;
         $this->validated = false;
+        $this->validationFailed = false;
 
         if (empty($this->file)) {
             $this->pushError(ErrorCode::FILE_NOT_SET);
             $resolved = $this->resolveErrors();
-            return new FileUploadResult(
+            return $this->uploadedResult = new FileUploadResult(
                 isSuccess: false,
                 stage: FileUploadResult::STAGE_UPLOADED,
+                lastError: end($resolved) ?: null,
+                errors: $resolved
+            );
+        }
+
+        $error = (int)($this->file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($error !== UPLOAD_ERR_OK) {
+            $this->pushError(self::mapUploadErrorCode($error));
+            $resolved = $this->resolveErrors();
+            return $this->uploadedResult = new FileUploadResult(
+                isSuccess: false,
+                stage: FileUploadResult::STAGE_UPLOADED,
+                originalName: $this->file['name'] ?? null,
+                lastError: end($resolved) ?: null,
                 errors: $resolved
             );
         }
@@ -310,24 +329,11 @@ class FileUpload
         if (!isset($this->file['tmp_name']) || !is_uploaded_file($this->file['tmp_name'])) {
             $this->pushError(ErrorCode::NOT_UPLOADED);
             $resolved = $this->resolveErrors();
-            return new FileUploadResult(
+            return $this->uploadedResult = new FileUploadResult(
                 isSuccess: false,
                 stage: FileUploadResult::STAGE_UPLOADED,
                 originalName: $this->file['name'] ?? null,
-                errors: $resolved
-            );
-        }
-
-        $error = $this->file['error'] ?? UPLOAD_ERR_NO_FILE;
-        if ($error !== UPLOAD_ERR_OK) {
-            $code = self::mapUploadErrorCode($error);
-            $this->pushError($code);
-            $resolved = $this->resolveErrors();
-            return new FileUploadResult(
-                isSuccess: false,
-                stage: FileUploadResult::STAGE_UPLOADED,
-                originalName: $this->file['name'] ?? null,
-                lastError: end($resolved),
+                lastError: end($resolved) ?: null,
                 errors: $resolved
             );
         }
@@ -335,7 +341,7 @@ class FileUpload
         // Полная валидация: MIME, размер, кастомные валидаторы
         if (!$this->validate()) {
             $resolved = $this->resolveErrors();
-            return new FileUploadResult(
+            return $this->uploadedResult = new FileUploadResult(
                 isSuccess: false,
                 stage: FileUploadResult::STAGE_UPLOADED,
                 originalName: $this->file['name'] ?? null,
@@ -354,7 +360,7 @@ class FileUpload
             stage: FileUploadResult::STAGE_UPLOADED,
             originalName: $this->file['name'] ?? null,
             mimeType: $mimeType,
-            size: $this->file['size'] ?? null,
+            size: $this->getActualFileSize(),
             width: $width,
             height: $height,
             tmpName: $this->file['tmp_name'] ?? null,
@@ -375,6 +381,40 @@ class FileUpload
         return rtrim($path, '/') . '/';
     }
 
+    /**
+     * Нормализует лимит размера файла в байтах.
+     * 0 — без ограничения (PHP_INT_MAX); некорректное/отрицательное значение
+     * заменяется на upload_max_filesize из php.ini.
+     */
+    private static function normalizeMaxFileSize(mixed $value): int
+    {
+        if (is_int($value) || is_float($value) || (is_string($value) && is_numeric(trim($value)))) {
+            $bytes = (int)$value;
+            if ($bytes === 0) {
+                return PHP_INT_MAX;
+            }
+            if ($bytes > 0) {
+                return $bytes;
+            }
+        }
+
+        $iniLimit = Helper::getIniValue('upload_max_filesize');
+
+        return $iniLimit > 0 ? $iniLimit : PHP_INT_MAX;
+    }
+
+    /**
+     * Нормализует качество конверсии в диапазон 0..100.
+     */
+    private static function normalizeQuality(mixed $value): int
+    {
+        if (!is_numeric($value)) {
+            return 90;
+        }
+
+        return max(0, min(100, (int)$value));
+    }
+
     public function setTargetPath(string $path): self
     {
         $this->targetPath = self::normalizeTargetPath($path);
@@ -389,10 +429,7 @@ class FileUpload
 
     public function setMaxFileSize(int $bytes): self
     {
-        if ($bytes === 0) {
-            $bytes = PHP_INT_MAX;
-        }
-        $this->maxFileSize = $bytes;
+        $this->maxFileSize = self::normalizeMaxFileSize($bytes);
         return $this;
     }
 
@@ -466,23 +503,28 @@ class FileUpload
     public function validate(): bool
     {
         $this->errorStack = [];
+        $this->uploadedResult = null;
         $this->validated = false;
+        $this->validationFailed = false;
 
         // ── Прекондишины: fail-fast (нет файла → нечего проверять) ──
 
         if (empty($this->file)) {
             $this->pushError(ErrorCode::FILE_NOT_SET);
+            $this->validationFailed = true;
+            return false;
+        }
+
+        $error = (int)($this->file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($error !== UPLOAD_ERR_OK) {
+            $this->pushError(self::mapUploadErrorCode($error));
+            $this->validationFailed = true;
             return false;
         }
 
         if (!isset($this->file['tmp_name']) || !is_uploaded_file($this->file['tmp_name'])) {
             $this->pushError(ErrorCode::NOT_UPLOADED);
-            return false;
-        }
-
-        $error = $this->file['error'] ?? UPLOAD_ERR_NO_FILE;
-        if ($error !== UPLOAD_ERR_OK) {
-            $this->pushError(self::mapUploadErrorCode($error));
+            $this->validationFailed = true;
             return false;
         }
 
@@ -502,8 +544,7 @@ class FileUpload
             }
         }
 
-        $actualSize = @filesize($this->file['tmp_name']);
-        $fileSize = $actualSize === false ? ($this->file['size'] ?? 0) : $actualSize;
+        $fileSize = $this->getActualFileSize() ?? 0;
         if ($this->minFileSize !== null && $fileSize < $this->minFileSize) {
             $this->pushError(ErrorCode::FILE_TOO_SMALL);
             $valid = false;
@@ -514,9 +555,13 @@ class FileUpload
             $valid = false;
         }
 
+        // Валидаторы получают копию массива файла с фактическим размером с диска.
+        $validatorFile = $this->file;
+        $validatorFile['size'] = $fileSize;
+
         foreach ($this->customValidators as $validator) {
             try {
-                $result = $validator($this->file);
+                $result = $validator($validatorFile);
             } catch (\Throwable $e) {
                 $this->pushError(ErrorCode::EXCEPTION, ['message' => $e->getMessage()]);
                 $valid = false;
@@ -533,6 +578,7 @@ class FileUpload
         }
 
         $this->validated = $valid;
+        $this->validationFailed = !$valid;
 
         return $valid;
     }
@@ -544,6 +590,17 @@ class FileUpload
      */
     public function process(): FileUploadResult
     {
+        if ($this->isProcessed && $this->processedResult !== null) {
+            return $this->processedResult;
+        }
+
+        $hasCachedFailure = ($this->uploadedResult !== null && !$this->uploadedResult->isSuccess)
+            || $this->validationFailed;
+
+        if (!$hasCachedFailure) {
+            $this->errorStack = [];
+        }
+
         $caught = null;
 
         try {
@@ -552,6 +609,11 @@ class FileUpload
             $caught = $e;
             $this->pushError(ErrorCode::EXCEPTION, ['message' => $e->getMessage()]);
             $result = $this->buildFailureResult();
+        }
+
+        if ($result->isSuccess) {
+            $this->isProcessed = true;
+            $this->processedResult = $result;
         }
 
         if (!$result->isSuccess && $this->throwExceptions) {
@@ -564,6 +626,19 @@ class FileUpload
         }
 
         return $result;
+    }
+
+    public function isProcessed(): bool
+    {
+        return $this->isProcessed;
+    }
+
+    /**
+     * Alias для isProcessed() в стиле is_uploaded().
+     */
+    public function is_processed(): bool
+    {
+        return $this->isProcessed;
     }
 
     private function processInternal(): FileUploadResult
@@ -608,6 +683,7 @@ class FileUpload
         }
 
         $savedFilename = $this->generateFilename($source);
+        $allowCollisionSuffix = $this->filenameGenerator === null;
 
         if ($conversionRequested) {
             $tempPath = $this->createTempPath($this->targetPath);
@@ -622,17 +698,20 @@ class FileUpload
 
             if ($conversionResult->errorCode === null) {
                 $finalMime = MimeMap::normalize($conversionResult->mimeType);
+                if ($finalMime === '') {
+                    $finalMime = $sourceMime;
+                }
                 $finalExtension = $this->normalizeResultExtension($conversionResult->extension, $finalMime);
                 $finalFilename = $this->replaceExtension($savedFilename, $finalExtension);
-                $finalPath = $this->targetPath . $finalFilename;
-                $savedFilename = $finalFilename;
 
-                if (!@rename($tempPath, $finalPath)) {
+                $published = $this->publishFile($tempPath, $finalFilename, $allowCollisionSuffix);
+                if ($published === null) {
                     @unlink($tempPath);
                     $this->pushError(ErrorCode::FILE_MOVE_FAILED);
                     return $this->buildFailureResult();
                 }
 
+                $savedFilename = $published;
                 $conversionStatus = ConversionStatus::APPLIED;
                 $conversionErrorCode = null;
             } else {
@@ -643,14 +722,21 @@ class FileUpload
                     : $sourceMime;
                 $finalExtension = $this->normalizeResultExtension($conversionResult->extension, $finalMime);
                 $finalFilename = $this->replaceExtension($savedFilename, $finalExtension);
-                $finalPath = $this->targetPath . $finalFilename;
-                $savedFilename = $finalFilename;
 
-                if (!move_uploaded_file($this->file['tmp_name'], $finalPath)) {
+                $stagedPath = $this->stageUploadedFile($this->targetPath);
+                if ($stagedPath === null) {
                     $this->pushError(ErrorCode::FILE_MOVE_FAILED);
                     return $this->buildFailureResult();
                 }
 
+                $published = $this->publishFile($stagedPath, $finalFilename, $allowCollisionSuffix);
+                if ($published === null) {
+                    @unlink($stagedPath);
+                    $this->pushError(ErrorCode::FILE_MOVE_FAILED);
+                    return $this->buildFailureResult();
+                }
+
+                $savedFilename = $published;
                 $conversionStatus = $conversionResult->errorCode === ErrorCode::CONVERSION_DEFERRED
                     ? ConversionStatus::DEFERRED
                     : ConversionStatus::FAILED;
@@ -658,13 +744,24 @@ class FileUpload
             }
         } else {
             $finalMime = $sourceMime;
-            $finalPath = $this->targetPath . $savedFilename;
 
-            if (!move_uploaded_file($this->file['tmp_name'], $finalPath)) {
+            $stagedPath = $this->stageUploadedFile($this->targetPath);
+            if ($stagedPath === null) {
                 $this->pushError(ErrorCode::FILE_MOVE_FAILED);
                 return $this->buildFailureResult();
             }
+
+            $published = $this->publishFile($stagedPath, $savedFilename, $allowCollisionSuffix);
+            if ($published === null) {
+                @unlink($stagedPath);
+                $this->pushError(ErrorCode::FILE_MOVE_FAILED);
+                return $this->buildFailureResult();
+            }
+
+            $savedFilename = $published;
         }
+
+        $finalPath = $this->targetPath . $savedFilename;
 
         $fileInfo = pathinfo($savedFilename);
         $radix = $fileInfo['filename'] ?? $savedFilename;
@@ -763,6 +860,72 @@ class FileUpload
         return $path;
     }
 
+    /**
+     * Перемещает загруженный временный файл в уникальный .upload_*.tmp
+     * внутри целевого каталога (та же ФС, что и финальный файл).
+     */
+    private function stageUploadedFile(string $targetPath): ?string
+    {
+        $stagedPath = $this->createTempPath($targetPath);
+        $tmpName = (string)($this->file['tmp_name'] ?? '');
+
+        if ($tmpName === '' || !move_uploaded_file($tmpName, $stagedPath)) {
+            @unlink($stagedPath);
+            return null;
+        }
+
+        return $stagedPath;
+    }
+
+    /**
+     * Атомарно публикует подготовленный временный файл под финальным именем.
+     *
+     * Использует link() (атомарно и без перезаписи существующего файла).
+     * При коллизии для дефолтного генератора подбирается суффикс _N,
+     * для кастомного генератора возвращается null (файл не перезаписывается).
+     */
+    private function publishFile(string $stagedPath, string $filename, bool $allowCollisionSuffix): ?string
+    {
+        if ($filename === '' || !is_file($stagedPath)) {
+            return null;
+        }
+
+        $info = pathinfo($filename);
+        $base = $info['filename'] ?? $filename;
+        $extension = isset($info['extension']) && $info['extension'] !== '' ? '.' . $info['extension'] : '';
+
+        $candidate = $filename;
+        $counter = 1;
+
+        for ($attempt = 0; $attempt < 10000; $attempt++) {
+            $finalPath = $this->targetPath . $candidate;
+
+            if (@link($stagedPath, $finalPath)) {
+                @unlink($stagedPath);
+                return $candidate;
+            }
+
+            clearstatcache(true, $finalPath);
+            if (file_exists($finalPath)) {
+                if (!$allowCollisionSuffix) {
+                    return null;
+                }
+                $candidate = $base . '_' . $counter . $extension;
+                $counter++;
+                continue;
+            }
+
+            // ФС не поддерживает hardlink или link() недоступен — атомарный rename.
+            if (@rename($stagedPath, $finalPath)) {
+                return $candidate;
+            }
+
+            return null;
+        }
+
+        return null;
+    }
+
     private function normalizeResultExtension(string $extension, string $mimeType): string
     {
         $extension = MimeMap::sanitizeExtension($extension);
@@ -827,6 +990,9 @@ class FileUpload
         $newInstance->fileIndex = $index;
         $newInstance->errorStack = [];
         $newInstance->validated = false;
+        $newInstance->validationFailed = false;
+        $newInstance->isProcessed = false;
+        $newInstance->processedResult = null;
         $newInstance->uploadedResult = null;
         $newInstance->detectedMimeType = null;
         return $newInstance;
@@ -886,7 +1052,7 @@ class FileUpload
                 stage: FileUploadResult::STAGE_UPLOADED,
                 originalName: $this->file['name'] ?? null,
                 mimeType: $mimeType,
-                size: $this->file['size'] ?? null,
+                size: $this->getActualFileSize(),
                 width: $width,
                 height: $height,
                 tmpName: $this->file['tmp_name'] ?? null,
@@ -895,7 +1061,39 @@ class FileUpload
             );
         }
 
+        if ($this->validationFailed) {
+            $resolved = $this->resolveErrors();
+            return new FileUploadResult(
+                isSuccess: false,
+                stage: FileUploadResult::STAGE_UPLOADED,
+                originalName: $this->file['name'] ?? null,
+                lastError: end($resolved) ?: null,
+                errors: $resolved
+            );
+        }
+
         return $this->uploadedResult = $this->uploaded();
+    }
+
+    /**
+     * Возвращает фактический размер файла с диска (или значение из массива,
+     * если filesize недоступен).
+     */
+    private function getActualFileSize(): ?int
+    {
+        $tmpName = $this->file['tmp_name'] ?? null;
+        if (is_string($tmpName) && $tmpName !== '') {
+            $actual = @filesize($tmpName);
+            if ($actual !== false) {
+                return $actual;
+            }
+        }
+
+        if (isset($this->file['size']) && is_numeric($this->file['size'])) {
+            return (int)$this->file['size'];
+        }
+
+        return null;
     }
 
     /**

@@ -48,12 +48,41 @@ class ImageConvertor
 
     public static function supportsSourceMime(string $mimeType): bool
     {
-        return in_array(MimeMap::normalize($mimeType), self::SUPPORTED_SOURCE_MIME_TYPES, true);
+        $mime = MimeMap::normalize($mimeType);
+
+        return in_array($mime, self::SUPPORTED_SOURCE_MIME_TYPES, true)
+            && self::sourceFunctionAvailable($mime);
     }
 
     public static function supportsTargetMime(string $mimeType): bool
     {
-        return in_array(MimeMap::normalize($mimeType), self::SUPPORTED_TARGET_MIME_TYPES, true);
+        $mime = MimeMap::normalize($mimeType);
+
+        return in_array($mime, self::SUPPORTED_TARGET_MIME_TYPES, true)
+            && self::targetFunctionAvailable($mime);
+    }
+
+    private static function sourceFunctionAvailable(string $mime): bool
+    {
+        return match ($mime) {
+            'image/jpeg' => function_exists('imagecreatefromjpeg'),
+            'image/png'  => function_exists('imagecreatefrompng'),
+            'image/gif'  => function_exists('imagecreatefromgif'),
+            'image/webp' => function_exists('imagecreatefromwebp'),
+            'image/bmp'  => function_exists('imagecreatefrombmp'),
+            default      => false,
+        };
+    }
+
+    private static function targetFunctionAvailable(string $mime): bool
+    {
+        return match ($mime) {
+            'image/jpeg' => function_exists('imagejpeg'),
+            'image/png'  => function_exists('imagepng'),
+            'image/gif'  => function_exists('imagegif'),
+            'image/webp' => function_exists('imagewebp'),
+            default      => false,
+        };
     }
 
     public static function supportsConversion(string $sourceMimeType, string $targetMimeType): bool
@@ -122,11 +151,11 @@ class ImageConvertor
         $sourceMime = $detected !== false ? MimeMap::normalize($detected) : '';
 
         return match ($sourceMime) {
-            'image/jpeg' => imagecreatefromjpeg($this->sourcePath),
-            'image/png'  => imagecreatefrompng($this->sourcePath),
-            'image/gif'  => imagecreatefromgif($this->sourcePath),
-            'image/webp' => imagecreatefromwebp($this->sourcePath),
-            'image/bmp'  => imagecreatefrombmp($this->sourcePath),
+            'image/jpeg' => function_exists('imagecreatefromjpeg') ? @imagecreatefromjpeg($this->sourcePath) : false,
+            'image/png'  => function_exists('imagecreatefrompng') ? @imagecreatefrompng($this->sourcePath) : false,
+            'image/gif'  => function_exists('imagecreatefromgif') ? @imagecreatefromgif($this->sourcePath) : false,
+            'image/webp' => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($this->sourcePath) : false,
+            'image/bmp'  => function_exists('imagecreatefrombmp') ? @imagecreatefrombmp($this->sourcePath) : false,
             default      => false,
         };
     }
@@ -145,10 +174,10 @@ class ImageConvertor
     private function saveTarget(\GdImage $image, string $targetPath): bool
     {
         return match ($this->targetMime) {
-            'image/jpeg' => imagejpeg($image, $targetPath, $this->quality),
-            'image/png'  => imagepng($image, $targetPath, $this->pngCompression()),
-            'image/gif'  => imagegif($image, $targetPath),
-            'image/webp' => imagewebp($image, $targetPath, $this->quality),
+            'image/jpeg' => function_exists('imagejpeg') ? @imagejpeg($image, $targetPath, $this->quality) : false,
+            'image/png'  => function_exists('imagepng') ? @imagepng($image, $targetPath, $this->pngCompression()) : false,
+            'image/gif'  => function_exists('imagegif') ? @imagegif($image, $targetPath) : false,
+            'image/webp' => function_exists('imagewebp') ? @imagewebp($image, $targetPath, $this->quality) : false,
             default      => false,
         };
     }

@@ -224,4 +224,75 @@ class ConversionTest extends TestCase
 
         $this->assertSame(['image/heic', 'image/jpeg'], $prop->getValue($upload));
     }
+
+    public function testProcessReturnsCachedResultWhenAlreadyProcessed(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetPath($this->tempDir . '/out')
+            ->setTargetMimeType('image/png', 90);
+        $this->markValidated($upload);
+
+        $first = $upload->process();
+        $this->assertTrue($first->isSuccess, implode('; ', $first->errors));
+        $this->assertTrue($upload->isProcessed());
+
+        $second = $upload->process();
+
+        $this->assertSame($first, $second);
+        $this->assertCount(1, glob($this->tempDir . '/out/*') ?: []);
+
+        @unlink($sourcePath);
+    }
+
+    public function testProcessRetryAfterTargetPathErrorClearsErrorStack(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetMimeType('image/png', 90);
+        $this->markValidated($upload);
+
+        $failed = $upload->process();
+        $this->assertFalse($failed->isSuccess);
+        $this->assertSame(ErrorCode::TARGET_PATH_NOT_SET, $upload->getErrorStack()[0]['code'] ?? null);
+        $this->assertFalse($upload->isProcessed());
+
+        $upload->setTargetPath($this->tempDir . '/out_retry');
+        $success = $upload->process();
+
+        $this->assertTrue($success->isSuccess, implode('; ', $success->errors));
+        $this->assertSame([], $success->errors);
+        $this->assertSame([], $upload->getErrorStack());
+        $this->assertSame([], $upload->getErrors());
+        $this->assertFileExists($success->fullPath);
+        $this->assertTrue($upload->isProcessed());
+
+        @unlink($sourcePath);
+    }
+
+    public function testCustomGeneratorCollisionDoesNotOverwriteExistingFile(): void
+    {
+        [$file, $sourcePath] = $this->createJpegFile('photo.jpg');
+
+        $outDir = $this->tempDir . '/out_collision';
+        mkdir($outDir, 0755, true);
+        file_put_contents($outDir . '/fixed.png', 'existing-content');
+
+        $upload = FileUpload::fromFile($file);
+        $upload->setTargetPath($outDir)
+            ->setTargetMimeType('image/png', 90)
+            ->setFilenameGenerator(static fn(): string => 'fixed.jpg');
+        $this->markValidated($upload);
+
+        $result = $upload->process();
+
+        $this->assertFalse($result->isSuccess);
+        $this->assertContains('Не удалось переместить загруженный файл', $result->errors);
+        $this->assertSame('existing-content', file_get_contents($outDir . '/fixed.png'));
+        $this->assertSame([], glob($outDir . '/.upload_*.tmp') ?: []);
+
+        @unlink($sourcePath);
+    }
 }

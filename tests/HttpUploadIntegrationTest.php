@@ -365,4 +365,73 @@ class HttpUploadIntegrationTest extends TestCase
         $this->assertSame('image/png', mime_content_type($data['fullPath']));
         $this->assertNoTempFilesLeft();
     }
+
+    public function testCustomGeneratorCollisionDoesNotOverwriteExistingFile(): void
+    {
+        $sourceA = $this->createImageFile('jpeg', 'jpg');
+        $sourceB = $this->createImageFile('jpeg', 'jpg');
+
+        try {
+            $first = $this->upload('fixed_generator', $sourceA, 'a.jpg', 'image/jpeg');
+            $this->assertTrue($first['isSuccess'], json_encode($first['errors']));
+            $hashBefore = md5_file($first['fullPath']);
+
+            $second = $this->upload('fixed_generator', $sourceB, 'b.jpg', 'image/jpeg');
+            $this->assertFalse($second['isSuccess']);
+            $this->assertStringContainsString('Не удалось переместить загруженный файл', implode(' | ', $second['errors']));
+            $this->assertFileExists($first['fullPath']);
+            $this->assertSame($hashBefore, md5_file($first['fullPath']));
+            $this->assertNoTempFilesLeft();
+        } finally {
+            @unlink($sourceA);
+            @unlink($sourceB);
+        }
+    }
+
+    public function testUploadAndValidatorUseActualFileSizeFromDisk(): void
+    {
+        $source = $this->createImageFile('jpeg', 'jpg');
+        $actualSize = filesize($source);
+        try {
+            $data = $this->upload('fake_client_size', $source, 'photo.jpg', 'image/jpeg');
+        } finally {
+            @unlink($source);
+        }
+
+        $this->assertTrue($data['uploaded']['isSuccess'], json_encode($data['uploaded']['errors']));
+        $this->assertGreaterThan(1, $data['uploaded']['size']);
+        $this->assertGreaterThan(1, $data['validatorSawSize']);
+        $this->assertTrue($data['processed']['isSuccess'], json_encode($data['processed']['errors']));
+        $this->assertSame($actualSize, $data['processed']['size']);
+    }
+
+    public function testProcessAfterFailedUploadedDoesNotRerunValidators(): void
+    {
+        $source = $this->createImageFile('jpeg', 'jpg');
+        try {
+            $data = $this->upload('validator_fail_then_process', $source, 'photo.jpg', 'image/jpeg');
+        } finally {
+            @unlink($source);
+        }
+
+        $this->assertSame(1, $data['validatorCalls']);
+        $this->assertFalse($data['uploaded']['isSuccess']);
+        $this->assertFalse($data['processed']['isSuccess']);
+        $this->assertStringContainsString('validator-failed', implode(' | ', $data['processed']['errors']));
+    }
+
+    public function testProcessAfterFailedValidateDoesNotRerunValidators(): void
+    {
+        $source = $this->createImageFile('jpeg', 'jpg');
+        try {
+            $data = $this->upload('validate_fail_then_process', $source, 'photo.jpg', 'image/jpeg');
+        } finally {
+            @unlink($source);
+        }
+
+        $this->assertSame(1, $data['validatorCalls']);
+        $this->assertFalse($data['valid']);
+        $this->assertFalse($data['processed']['isSuccess']);
+        $this->assertStringContainsString('validator-failed', implode(' | ', $data['processed']['errors']));
+    }
 }

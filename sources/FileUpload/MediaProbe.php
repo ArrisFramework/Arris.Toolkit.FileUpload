@@ -23,6 +23,10 @@ class MediaProbe
      */
     public static function probe(string $filepath, float $timeout = self::DEFAULT_TIMEOUT): MediaProbeResult|false
     {
+        if (!function_exists('proc_open')) {
+            return false;
+        }
+
         if (!is_file($filepath)) {
             return false;
         }

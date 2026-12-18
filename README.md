@@ -6,8 +6,8 @@
 
 - PHP 8.2+ (проверено на 8.2 и 8.4)
 - `ext-fileinfo`
-- `ext-gd` — указан в `composer.json` как обязательный; нужен для встроенной конвертации изображений (при отсутствии GD `ImageConvertor` просто вернёт `false`)
 - опционально:
+  - `ext-gd` — нужен для встроенной конвертации изображений (`ImageConvertor`); указан в `suggest`. Без GD (или без нужных GD-функций, например WebP) конвертация вернёт `false` / мягкую ошибку конверсии
   - `karelwintersky/arris.toolkit.mimetypes` — расширенная карта MIME для кастомных генераторов имён (указан в `suggest`)
   - `ffprobe` (из ffmpeg) — для `MediaProbe`
 
@@ -70,7 +70,9 @@ $check->height;        // высота, если это изображение
 ### `process()` — конвертация и сохранение
 
 Если до этого уже вызывался `uploaded()`, повторной валидации не будет. Если вызывался только `validate()`, `process()` 
-тоже не станет прогонять валидаторы второй раз. Если не вызывалось ничего — `process()` сам выполнит загрузку/валидацию.
+тоже не станет прогонять валидаторы второй раз (в том числе после неуспешной валидации). Если не вызывалось ничего — `process()` сам выполнит загрузку/валидацию.
+
+`process()` идемпотентен: после успешного сохранения флаг `isProcessed()` (алиас `is_processed()`) становится `true`, а повторный вызов `process()` сразу возвращает тот же `FileUploadResult` и не создаёт новый файл.
 
 ```php
 $result = $upload->process();
@@ -151,7 +153,9 @@ FileUpload::applyOption('locale', 'en');
 - неизвестный MIME и `application/octet-stream` → `bin`
 
 Поэтому ситуация «загрузили JPEG с именем `photo.webp`» не приводит к файлу `.webp` с JPEG внутри. 
-Если имя уже занято, добавляется суффикс `_1`, `_2`, …
+Если имя уже занято, добавляется суффикс `_1`, `_2`, … (для дефолтного генератора). Публикация файла выполняется атомарно без перезаписи существующего файла.
+
+Имя, возвращённое кастомным генератором, используется как есть (библиотека его не санитизирует). Если файл с таким именем уже существует, загрузка завершится ошибкой `FILE_MOVE_FAILED` — существующий файл не перезаписывается.
 
 ### Свой генератор имён
 
@@ -199,15 +203,11 @@ use Arris\Toolkit\MimeTypes;
 
 FileUpload::setDefaultConfig([
     'filenameGenerator' => function (FileUploadResult $source): string {
-        if ($source->mimeType !== null) {
-            // MimeTypes знает больше форматов; для неизвестного MIME — фолбэк на MimeMap (bin)
-            $extension = MimeTypes::fromType($source->mimeType)
-                ?: MimeMap::extensionFor($source->mimeType);
-        } else {
-            $extension = MimeMap::sanitizeExtension(
+        $extension = $source->mimeType !== null
+            ? MimeTypes::fromType($source->mimeType)
+            : MimeMap::sanitizeExtension(
                 (string)pathinfo($source->relativePath ?: $source->originalName ?: '', PATHINFO_EXTENSION)
             );
-        }
 
         if ($extension === '') {
             $extension = 'bin';
@@ -216,8 +216,7 @@ FileUpload::setDefaultConfig([
             $extension = 'jpg';
         }
 
-        return date('Y_m_d_') . '_' . uniqid(more_entropy: true)
-            . ($extension !== '' ? '.' . $extension : '');
+        return date('Y_m_d_') . '_' . uniqid(more_entropy: true) . '.' . $extension;
     },
 ]);
 ```
@@ -234,10 +233,10 @@ $upload = FileUpload::fromFile($_FILES['photo'])
 ```
 
 - `allowedMimeTypes` сравнивается с **фактическим** MIME файла (алиасы вроде `image/jpg` нормализуются в `image/jpeg`).
-- Размер берётся из реального временного файла (`filesize(tmp_name)`), а не из переданного клиентом массива.
-- `setMaxFileSize(0)` означает «без ограничения».
+- Размер берётся из реального временного файла (`filesize(tmp_name)`), а не из переданного клиентом массива; это же значение попадает в `FileUploadResult->size`.
+- `setMaxFileSize(0)` означает «без ограничения». Отрицательное или некорректное значение заменяется на `upload_max_filesize` из `php.ini` (если там `0` — без ограничения).
 
-Кастомные валидаторы получают массив файла `$_FILES[...]` и возвращают:
+Кастомные валидаторы получают массив файла `$_FILES[...]`, в котором поле `size` уже заменено на фактический размер файла с диска, и возвращают:
 
 - `true` — проверка пройдена;
 - `false` — ошибка с сообщением по умолчанию «Ошибка валидации файла»;
@@ -489,6 +488,28 @@ foreach ($photoKeys as $photoId) {
 }
 ```
 
+## Несколько файлов из одной загрузки (превью)
+
+`process()` сохраняет **один** файл и после успеха помечает инстанс как обработанный (`isProcessed() === true`), поэтому повторный `process()` на том же инстансе ничего нового не создаст.
+
+Если из одной загрузки нужно получить несколько файлов (например, превью разных размеров):
+
+- **внутри `setConversionCallback()`** — колбэк получает `$request->source->tmpName` (исходный временный файл ещё доступен) и может записать сколько угодно дополнительных файлов через `ImageConvertor`, а в `$request->targetTempPath` записать основной результат и вернуть `ConversionResult::applied(...)`;
+- **после `process()`** — используйте `$result->fullPath` как готовый исходник для `ImageConvertor`/других инструментов: основной файл уже сохранён, временный исходник больше не нужен.
+
+Не создавайте несколько экземпляров `FileUpload` от одного и того же `$_FILES`: первый успешный `process()` перемещает/потребляет временный файл загрузки.
+
+```php
+$result = $upload->process();
+
+if ($result->isSuccess) {
+    (new ImageConvertor($result->fullPath))
+        ->setTargetFormat('image/jpeg')
+        ->setQuality(80)
+        ->convert($result->path . $result->radix . '_thumb.jpg');
+}
+```
+
 ## FileUploadResult
 
 Общий объект результата для `uploaded()` и `process()`.
@@ -531,13 +552,13 @@ $result->toArray();     // PHP-массив
 |-------|-----|----------|
 | `targetPath` | `string` | Каталог сохранения; пустая строка запрещена (`InvalidArgumentException`) |
 | `allowedMimeTypes` | `array` | Разрешённые MIME-типы (по фактическому содержимому) |
-| `maxFileSize` | `int` | Максимальный размер в байтах; `0` — без ограничения |
+| `maxFileSize` | `int` | Максимальный размер в байтах; `0` — без ограничения; некорректное/отрицательное значение → `upload_max_filesize` из `php.ini` |
 | `minFileSize` | `int` | Минимальный размер в байтах |
-| `filenameGenerator` | `callable` | Генератор имени `fn(FileUploadResult $source): string` |
+| `filenameGenerator` | `callable` | Генератор имени `fn(FileUploadResult $source): string`; имя используется как есть |
 | `throwExceptions` | `bool` | Бросать `FileUploadException` вместо возврата неуспешного результата |
 | `validators` | `array` | Массив callable-валидаторов |
 | `targetMimeType` | `string` | Целевой MIME для конверсии |
-| `targetImageQuality` | `int` | Качество конверсии (0–100) |
+| `targetImageQuality` | `int` | Качество конверсии (0–100, значения ограничиваются) |
 | `locale` | `string` | Локаль сообщений (`'ru'` или `'en'`) |
 | `conversionCallback` | `callable` | Свой конвертер `fn(ConversionRequest): ConversionResult`; заменяет встроенный |
 | `deferredConversionMimeTypes` | `array` | Исходные MIME, для которых конверсия откладывается |
@@ -619,6 +640,18 @@ $limits = Helper::getUploadLimits('64M');
 // REAL_MAX_SIZE   — минимум из эффективных лимитов (0 в php.ini = без ограничения)
 // IS_WRONG_SIZE   — true, если конфиг превышает физические лимиты
 ```
+
+## Возможные ошибки
+
+- **Лимиты PHP на загрузку**: `upload_max_filesize`, `post_max_size`, `max_file_uploads` могут оборвать загрузку до вызова библиотеки; в результате будет `UPLOAD_ERR_INI_SIZE`/`UPLOAD_ERR_FORM_SIZE`/`UPLOAD_ERR_NO_FILE` и т.п. Проверяйте `Helper::getUploadLimits()`.
+- **Встроенная конвертация изображений (GD)**:
+  - анимированные GIF сохраняются только первым кадром;
+  - EXIF orientation не применяется — фото с поворотом камеры может остаться повёрнутым;
+  - лимит пикселей по умолчанию — 40 млн (`ImageConvertor::setMaxPixels()`). Декодирование такого изображения может занять ~160 МБ памяти и превысить `memory_limit`, что приводит к фатальному завершению запроса (не перехватывается как `false`); при ограниченной памяти уменьшите лимит;
+  - если в сборке GD нет нужных функций (например, WebP/BMP), `ImageConvertor` вернёт `false`; для встроенной конвертации это мягкая ошибка `CONVERSION_FAILED`/`CONVERSION_UNSUPPORTED`, файл-оригинал сохранится.
+- **`MediaProbe`**: требует `ffprobe` в `PATH`; если `proc_open` отключён в `disable_functions`, `probe()` вернёт `false`. Таймаут по умолчанию 10 секунд; по таймауту процесс завершается и возвращается `false`.
+- **Кастомный генератор имён**: возвращаемое имя не санитизируется и используется как есть; ответственность за отсутствие `../`, `/` и опасных символов — на генераторе. При совпадении имени существующий файл не перезаписывается (ошибка `FILE_MOVE_FAILED`).
+- **`throwExceptions = true`**: исключение бросается только в `process()`; `uploaded()` и `validate()` всегда возвращают результат/`bool`.
 
 ## Ограничения
 
