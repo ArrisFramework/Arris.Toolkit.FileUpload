@@ -10,35 +10,163 @@ namespace Arris\Toolkit\FileUpload;
  */
 class MediaProbe
 {
+    private const DEFAULT_TIMEOUT = 10.0;
+    private const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
+
     /**
      * Анализирует медиафайл и возвращает его метаданные.
      *
      * @param string $filepath Путь к файлу
+     * @param float $timeout Таймаут выполнения ffprobe в секундах
      *
      * @return MediaProbeResult|false Объект с метаданными или false при ошибке
-     * @throws \JsonException
      */
-    public static function probe(string $filepath): MediaProbeResult|false
+    public static function probe(string $filepath, float $timeout = self::DEFAULT_TIMEOUT): MediaProbeResult|false
     {
         if (!is_file($filepath)) {
             return false;
         }
 
-        $cmd = sprintf(
-            'ffprobe -v quiet -print_format json -show_format -show_streams %s 2>&1',
-            escapeshellarg($filepath)
-        );
-
-        $output = [];
-        $exitCode = 0;
-        exec($cmd, $output, $exitCode);
-
-        if ($exitCode !== 0 || empty($output)) {
+        $realPath = realpath($filepath);
+        if ($realPath === false) {
             return false;
         }
 
-        $json = implode("\n", $output);
-        $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        if ($timeout <= 0) {
+            return false;
+        }
+
+        // Массив аргументов: без shell и без интерпретации имени как опции,
+        // поскольку realpath() возвращает абсолютный путь.
+        $command = [
+            'ffprobe',
+            '-v', 'quiet',
+            '-print_format', 'json',
+            '-show_format',
+            '-show_streams',
+            $realPath,
+        ];
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $process = @proc_open($command, $descriptors, $pipes, null, null, ['bypass_shell' => true]);
+        if (!is_resource($process)) {
+            return false;
+        }
+
+        if (isset($pipes[0]) && is_resource($pipes[0])) {
+            fclose($pipes[0]);
+        }
+
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+
+        $stdout = '';
+        $stderr = '';
+        $deadline = microtime(true) + $timeout;
+        $exitCode = null;
+        $timedOut = false;
+        $tooLarge = false;
+
+        try {
+            while (true) {
+                $status = proc_get_status($process);
+
+                $read = [];
+                if (!feof($pipes[1])) {
+                    $read[] = $pipes[1];
+                }
+                if (!feof($pipes[2])) {
+                    $read[] = $pipes[2];
+                }
+
+                if ($read !== []) {
+                    $remaining = $deadline - microtime(true);
+                    if ($remaining <= 0) {
+                        $timedOut = true;
+                        break;
+                    }
+
+                    $sec = (int)floor($remaining);
+                    $usec = (int)(($remaining - $sec) * 1_000_000);
+                    $write = null;
+                    $except = null;
+                    $ready = @stream_select($read, $write, $except, $sec, $usec);
+                    if ($ready === false) {
+                        break;
+                    }
+
+                    foreach ($read as $stream) {
+                        $chunk = fread($stream, 8192);
+                        if ($chunk === false || $chunk === '') {
+                            continue;
+                        }
+                        if ($stream === $pipes[1]) {
+                            $stdout .= $chunk;
+                        } else {
+                            $stderr .= $chunk;
+                        }
+                    }
+
+                    if (strlen($stdout) + strlen($stderr) > self::MAX_OUTPUT_BYTES) {
+                        $tooLarge = true;
+                        break;
+                    }
+                } else {
+                    usleep(10_000);
+                }
+
+                if (!$status['running']) {
+                    $exitCode = $status['exitcode'];
+                    break;
+                }
+
+                if (microtime(true) >= $deadline) {
+                    $timedOut = true;
+                    break;
+                }
+            }
+
+            if ($timedOut || $tooLarge) {
+                @proc_terminate($process, 9);
+            }
+
+            // Вычитываем остатки пайпов, чтобы proc_close не заблокировался.
+            stream_set_blocking($pipes[1], true);
+            stream_set_blocking($pipes[2], true);
+            $stdout .= (string)stream_get_contents($pipes[1]);
+            $stderr .= (string)stream_get_contents($pipes[2]);
+        } finally {
+            foreach ($pipes as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+
+            $closeCode = proc_close($process);
+        }
+
+        if ($timedOut || $tooLarge) {
+            return false;
+        }
+
+        if ($exitCode === null || $exitCode === -1) {
+            $exitCode = $closeCode;
+        }
+
+        if ($exitCode !== 0 || trim($stdout) === '') {
+            return false;
+        }
+
+        try {
+            $data = json_decode($stdout, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false;
+        }
 
         if (!is_array($data)) {
             return false;

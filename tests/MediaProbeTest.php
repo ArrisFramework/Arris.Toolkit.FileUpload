@@ -124,6 +124,31 @@ class MediaProbeTest extends TestCase
         $this->assertLessThanOrEqual(2, $result->duration);
     }
 
+    public function testProbeFileWithLeadingDashInName(): void
+    {
+        $this->skipIfNoFfprobe();
+
+        $file = $this->createTestVideo('-leading-dash.mp4');
+        if (!is_file($file)) {
+            $this->markTestSkipped('Could not create test video');
+        }
+
+        $result = MediaProbe::probe($file);
+
+        $this->assertInstanceOf(MediaProbeResult::class, $result);
+        $this->assertSame(640, $result->width);
+        $this->assertSame(480, $result->height);
+    }
+
+    public function testProbeInvalidTimeoutReturnsFalse(): void
+    {
+        $file = $this->tmpDir . '/some.mp4';
+        file_put_contents($file, 'data');
+
+        $this->assertFalse(MediaProbe::probe($file, 0.0));
+        $this->assertFalse(MediaProbe::probe($file, -1.0));
+    }
+
     public function testProbeHasAllFields(): void
     {
         $this->skipIfNoFfprobe();
