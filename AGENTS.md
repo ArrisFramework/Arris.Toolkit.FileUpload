@@ -12,7 +12,7 @@ Technical reference for the agent. Work with this package without digging throug
 ## Overview
 
 - Repository: `/var/www.arris/Arris.Toolkit.FileUpload/`
-- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.7` (from git commit messages; no `version` field in composer.json, **no git tags**).
+- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.8` (from git commit messages; no `version` field in composer.json, **no git tags**).
 - Purpose: HTTP file upload library with two-phase API (`uploaded()` → `process()`), built-in + custom validation, content-MIME-driven default filenames, GD image conversion with pluggable converter / deferred conversion, a backed-enum error-code system with an i18n translator, and an `ffprobe` media metadata wrapper.
 - MIT license, `type: library`, PHP `^8.2`. Extensions: ext-fileinfo (required), ext-gd (required for conversion, tests skip if absent).
 
@@ -195,6 +195,12 @@ Current status: **119 tests, 501 assertions — all pass** (PHPUnit 10.5.64, PHP
 
 ## History (changelog)
 
+### 0.4.8 — README rewrite
+
+- README rewritten in plain language: actual two-stage behavior, safe default filename generator + optional MimeTypes snippet, validation, conversion (built-in/custom callback/deferred list, soft conversion errors/statuses), error system, result fields, options, helper classes, FPM static-state limitation.
+- Fixed stale/misleading README statements (gd requirements, `uploaded()` failure fields, duplicated/old generator examples, missing imports, wrong `MediaProbeResult` fields, typo).
+- Code unchanged; tests still 119/501.
+
 ### 0.4.3 — safe default filename generator + MimeMap
 
 - Added `MimeMap` (compact MIME normalization/extension map; unknown/`application/octet-stream` → `dat`, aliases jpg/pjpeg/x-png/x-bmp/x-ms-bmp).
@@ -253,4 +259,4 @@ The previous AGENTS.md was an untracked draft (never committed; identical copy i
 
 ### Package history (from git commits, 0.0.1 → 0.3.0)
 
-`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` (HEAD). Initial commit is pre-0.0.1.
+`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` (HEAD). Initial commit is pre-0.0.1.
