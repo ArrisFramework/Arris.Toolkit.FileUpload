@@ -101,7 +101,8 @@ switch ($scenario) {
         break;
 
     case 'process_copy':
-        $upload->setTargetMimeType('image/png', 90);
+        $upload->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true);
         $primary = $upload->process();
         $copy = $upload->processCopy('thumb.jpg', 'image/jpeg', 85);
 
@@ -113,7 +114,8 @@ switch ($scenario) {
         return;
 
     case 'temp_path_auto':
-        $upload->setTargetMimeType('image/png', 90);
+        $upload->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true);
         $result = $upload->process();
 
         echo json_encode([
@@ -124,7 +126,8 @@ switch ($scenario) {
 
     case 'temp_path_preserve':
         $upload->preserveTempFile()
-            ->setTargetMimeType('image/png', 90);
+            ->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true);
         $result = $upload->process();
 
         echo json_encode([

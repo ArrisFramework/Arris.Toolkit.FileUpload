@@ -1,6 +1,6 @@
 # TODO: собственный временный каталог для загруженного файла
 
-Статус: **реализовано в 0.4.11** (TempWorkspace, preserveTempFile, cleanup, processCopy, getTempPath).
+Статус: **реализовано в 0.4.11, с 0.4.12 рабочий каталог включается опцией `useTempWorkspace` (по умолчанию выключен)** (TempWorkspace, preserveTempFile, cleanup, processCopy, getTempPath).
 
 ## Проблема
 

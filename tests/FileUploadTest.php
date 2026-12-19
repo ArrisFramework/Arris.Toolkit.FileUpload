@@ -466,7 +466,7 @@ class FileUploadTest extends TestCase
         ]);
 
         $targetDir = '/tmp/upload_test_dir_' . getmypid();
-        $upload->setTargetPath($targetDir);
+        $upload->setTargetPath($targetDir)->useTempWorkspace(true);
 
         $reflection = new \ReflectionClass($upload);
         $prop = $reflection->getProperty('validated');
@@ -603,7 +603,9 @@ class FileUploadTest extends TestCase
             'size' => filesize($tmpFile),
         ]);
 
-        $upload->setTargetPath($targetDir)->setFilenameGenerator($generator);
+        $upload->setTargetPath($targetDir)
+            ->setFilenameGenerator($generator)
+            ->useTempWorkspace(true);
 
         // Simulate already-validated state to exercise ensureUploadedResult()
         $reflection = new \ReflectionClass($upload);
@@ -864,5 +866,45 @@ class FileUploadTest extends TestCase
 
         FileUpload::applyOption('preserveTempFile', false);
         $this->assertFalse($prop->getValue(FileUpload::fromFile([])));
+    }
+
+    public function testUseTempWorkspaceOptionDefaultsAndOverride(): void
+    {
+        $reflection = new \ReflectionClass(FileUpload::class);
+        $prop = $reflection->getProperty('useTempWorkspace');
+        $prop->setAccessible(true);
+
+        $default = FileUpload::fromFile([]);
+        $this->assertFalse($prop->getValue($default));
+        $this->assertFalse($default->isTempWorkspaceEnabled());
+        $this->assertNull($default->getTempPath());
+        $default->cleanup(); // no-op без workspace
+
+        FileUpload::setDefaultConfig(['useTempWorkspace' => true]);
+        $fromDefault = FileUpload::fromFile([]);
+        $this->assertTrue($prop->getValue($fromDefault));
+        $this->assertTrue($fromDefault->isTempWorkspaceEnabled());
+
+        $overriddenInConfig = new FileUpload(null, null, ['useTempWorkspace' => false]);
+        $this->assertFalse($prop->getValue($overriddenInConfig));
+
+        $same = $default->useTempWorkspace(true);
+        $this->assertSame($default, $same);
+        $this->assertTrue($prop->getValue($default));
+
+        $default->useTempWorkspace(false);
+        $this->assertFalse($prop->getValue($default));
+
+        FileUpload::applyOption('useTempWorkspace', false);
+        $this->assertFalse($prop->getValue(FileUpload::fromFile([])));
+    }
+
+    public function testProcessCopyThrowsRuntimeExceptionWhenTempWorkspaceDisabled(): void
+    {
+        $upload = FileUpload::fromFile([]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('processCopy() requires useTempWorkspace(true)');
+        $upload->processCopy('copy.jpg');
     }
 }

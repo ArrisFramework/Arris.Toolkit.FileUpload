@@ -149,6 +149,7 @@ class ConversionTest extends TestCase
         $upload = FileUpload::fromFile($file);
         $upload->setTargetPath($this->tempDir . '/out')
             ->setTargetMimeType('image/jpeg', 90)
+            ->useTempWorkspace(true)
             ->setConversionCallback(function (ConversionRequest $request) use (&$calls): ConversionResult {
                 $calls++;
                 return ConversionResult::applied('image/jpeg', 'jpg');
@@ -175,6 +176,7 @@ class ConversionTest extends TestCase
         $upload = FileUpload::fromFile($file);
         $upload->setTargetPath($this->tempDir . '/out')
             ->setTargetMimeType('image/webp')
+            ->useTempWorkspace(true)
             ->setConversionCallback(function (ConversionRequest $request): ConversionResult {
                 throw new \RuntimeException('boom');
             });
@@ -323,7 +325,8 @@ class ConversionTest extends TestCase
 
         $upload = FileUpload::fromFile($file);
         $upload->setTargetPath($this->tempDir . '/out_ws')
-            ->setTargetMimeType('image/png', 90);
+            ->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true);
         $this->markValidated($upload);
 
         $this->assertNull($upload->getTempPath());
@@ -350,6 +353,7 @@ class ConversionTest extends TestCase
         $upload = FileUpload::fromFile($file);
         $upload->setTargetPath($this->tempDir . '/out_cleanup')
             ->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true)
             ->preserveTempFile();
 
         $this->markValidated($upload);
@@ -376,6 +380,7 @@ class ConversionTest extends TestCase
         $upload = FileUpload::fromFile($file);
         $upload->setTargetPath($this->tempDir . '/out_preserve')
             ->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true)
             ->preserveTempFile();
 
         $this->markValidated($upload);
@@ -401,7 +406,8 @@ class ConversionTest extends TestCase
 
         $upload = FileUpload::fromFile($file);
         $upload->setTargetPath($this->tempDir . '/out_copy')
-            ->setTargetMimeType('image/png', 90);
+            ->setTargetMimeType('image/png', 90)
+            ->useTempWorkspace(true);
         $this->markValidated($upload);
 
         $primary = $upload->process();

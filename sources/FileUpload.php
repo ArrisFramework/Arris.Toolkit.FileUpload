@@ -29,6 +29,7 @@ class FileUpload
         'conversionCallback',
         'deferredConversionMimeTypes',
         'preserveTempFile',
+        'useTempWorkspace',
     ];
 
     private array $file = [];
@@ -47,6 +48,7 @@ class FileUpload
     private ?FileUploadResult $processedResult = null;
     private ?TempWorkspace $tempWorkspace = null;
     private bool $preserveTempFile = false;
+    private bool $useTempWorkspace = false;
 
     /**
      * Кэш результата uploaded(): используется в process() как дескриптор
@@ -180,6 +182,7 @@ class FileUpload
                     $value
                 )) : [],
             'preserveTempFile' => self::$defaultConfig['preserveTempFile'] = (bool)$value,
+            'useTempWorkspace' => self::$defaultConfig['useTempWorkspace'] = (bool)$value,
             default => throw new InvalidArgumentException("Unknown option: {$name}")
         };
     }
@@ -245,6 +248,10 @@ class FileUpload
 
         if (isset($config['preserveTempFile'])) {
             $this->preserveTempFile((bool)$config['preserveTempFile']);
+        }
+
+        if (isset($config['useTempWorkspace'])) {
+            $this->useTempWorkspace((bool)$config['useTempWorkspace']);
         }
     }
 
@@ -482,6 +489,25 @@ class FileUpload
     }
 
     /**
+     * Включает/отключает собственный рабочий temp-каталог для исходника.
+     * По умолчанию выключен (поведение 0.4.10: исходник остаётся в PHP tmp).
+     * Включает getTempPath(), cleanup(), preserveTempFile() и processCopy().
+     */
+    public function useTempWorkspace(bool $use = true): self
+    {
+        $this->useTempWorkspace = $use;
+        if (!$use) {
+            $this->cleanup();
+        }
+        return $this;
+    }
+
+    public function isTempWorkspaceEnabled(): bool
+    {
+        return $this->useTempWorkspace;
+    }
+
+    /**
      * Отключает/включает автоматическое удаление рабочего temp-каталога.
      * При true каталог сохраняется до явного cleanup().
      */
@@ -704,6 +730,10 @@ class FileUpload
         ?string $targetPath = null,
         ?bool $force = null
     ): FileUploadResult {
+        if (!$this->useTempWorkspace) {
+            throw new \RuntimeException('processCopy() requires useTempWorkspace(true)');
+        }
+
         $hasCachedFailure = ($this->uploadedResult !== null && !$this->uploadedResult->isSuccess)
             || $this->validationFailed;
 
@@ -830,6 +860,10 @@ class FileUpload
 
     private function prepareWorkspaceSource(FileUploadResult $source): ?FileUploadResult
     {
+        if (!$this->useTempWorkspace) {
+            return $source;
+        }
+
         if ($this->tempWorkspace !== null) {
             $workspacePath = $this->tempWorkspace->sourcePath();
             if ($workspacePath !== null && is_file($workspacePath)) {
@@ -1114,15 +1148,28 @@ class FileUpload
     private function stageSourceFile(string $targetPath, FileUploadResult $source): ?string
     {
         $stagedPath = $this->createTempPath($targetPath);
-        $sourcePath = $source->tmpName ?? ($this->file['tmp_name'] ?? '');
 
-        if (!is_string($sourcePath) || $sourcePath === '' || !is_file($sourcePath)
-            || !@copy($sourcePath, $stagedPath)) {
+        if ($this->useTempWorkspace) {
+            $sourcePath = $source->tmpName ?? ($this->file['tmp_name'] ?? '');
+
+            if (!is_string($sourcePath) || $sourcePath === '' || !is_file($sourcePath)
+                || !@copy($sourcePath, $stagedPath)) {
+                @unlink($stagedPath);
+                return null;
+            }
+
+            @chmod($stagedPath, 0600);
+            return $stagedPath;
+        }
+
+        // Режим без рабочего temp-каталога (поведение 0.4.10).
+        $tmpName = (string)($this->file['tmp_name'] ?? '');
+
+        if ($tmpName === '' || !move_uploaded_file($tmpName, $stagedPath)) {
             @unlink($stagedPath);
             return null;
         }
 
-        @chmod($stagedPath, 0600);
         return $stagedPath;
     }
 
@@ -1308,11 +1355,11 @@ class FileUpload
                 originalName: $this->file['name'] ?? null,
                 mimeType: $mimeType,
                 size: $this->getActualFileSize(),
+                extension: $mimeType !== null ? MimeMap::extensionFor($mimeType) : null,
                 width: $width,
                 height: $height,
                 tmpName: $this->file['tmp_name'] ?? null,
-                relativePath: $this->file['full_path'] ?? ($this->file['name'] ?? null),
-                extension: $mimeType !== null ? MimeMap::extensionFor($mimeType) : null
+                relativePath: $this->file['full_path'] ?? ($this->file['name'] ?? null)
             );
         }
 
