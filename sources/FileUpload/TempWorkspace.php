@@ -29,24 +29,41 @@ final class TempWorkspace
         $base = rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
 
         $directory = '';
-        for ($attempt = 0; $attempt < 100; $attempt++) {
-            $candidate = $base . 'arris_upload_' . bin2hex(random_bytes(12));
-            if (!file_exists($candidate)) {
-                $directory = $candidate;
-                break;
+        $id = '';
+
+        try {
+            for ($attempt = 0; $attempt < 100; $attempt++) {
+                $token = bin2hex(random_bytes(12));
+                $candidate = $base . 'arris_upload_' . $token;
+                if (!file_exists($candidate)) {
+                    $directory = $candidate;
+                    $id = $token;
+                    break;
+                }
             }
+
+            if ($directory === '' || (!@mkdir($directory, 0700, true) && !is_dir($directory))) {
+                throw new RuntimeException('Не удалось создать временный каталог для загрузки');
+            }
+
+            @chmod($directory, 0700);
+
+            $this->id = $id;
+            $this->directory = $directory;
+            self::$registry[$this->id] = ['path' => $directory, 'preserve' => false];
+            self::registerShutdown();
+        } catch (\Throwable $e) {
+            if ($id !== '') {
+                unset(self::$registry[$id]);
+            }
+            if ($directory !== '' && is_dir($directory)) {
+                self::removeDirectory($directory);
+            }
+            if ($e instanceof RuntimeException) {
+                throw $e;
+            }
+            throw new RuntimeException('Не удалось создать временный каталог для загрузки', 0, $e);
         }
-
-        if ($directory === '' || (!@mkdir($directory, 0700, true) && !is_dir($directory))) {
-            throw new RuntimeException('Не удалось создать временный каталог для загрузки');
-        }
-
-        @chmod($directory, 0700);
-
-        $this->id = bin2hex(random_bytes(8));
-        $this->directory = $directory;
-        self::$registry[$this->id] = ['path' => $directory, 'preserve' => false];
-        self::registerShutdown();
     }
 
     public function directory(): string

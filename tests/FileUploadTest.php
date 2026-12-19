@@ -879,6 +879,7 @@ class FileUploadTest extends TestCase
         $this->assertFalse($default->isTempWorkspaceEnabled());
         $this->assertNull($default->getTempPath());
         $default->cleanup(); // no-op без workspace
+        $default->destroy();  // алиас cleanup()
 
         FileUpload::setDefaultConfig(['useTempWorkspace' => true]);
         $fromDefault = FileUpload::fromFile([]);

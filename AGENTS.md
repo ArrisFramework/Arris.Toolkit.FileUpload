@@ -12,7 +12,7 @@ Technical reference for the agent. Work with this package without digging throug
 ## Overview
 
 - Repository: `/var/www.arris/Arris.Toolkit.FileUpload/`
-- Package: `karelwintersky/arris.php-file-upload`, latest version `0.4.12` (from git commit messages; no `version` field in composer.json, **no git tags**).
+- Package: `karelwintersky/arris.php-file-upload`, latest version `0.99.0` pre-release (from git commit messages; no `version` field in composer.json, **no git tags**).
 - Purpose: HTTP file upload library with two-phase API (`uploaded()` → `process()`), built-in + custom validation, content-MIME-driven default filenames, GD image conversion with pluggable converter / deferred conversion, a backed-enum error-code system with an i18n translator, and an `ffprobe` media metadata wrapper.
 - MIT license, `type: library`, PHP `^8.2`. Extensions: ext-fileinfo (required); ext-gd is `suggest` (needed for built-in conversion; tests skip if absent).
 
@@ -75,7 +75,7 @@ Two-phase flow:
 - `processCopy(?string $filename = null, ?string $targetMimeType = null, ?int $quality = null, ?string $targetPath = null, ?bool $force = null): FileUploadResult` — additional output/preview from same workspace source; requires `useTempWorkspace=true`, otherwise throws `RuntimeException('processCopy() requires useTempWorkspace(true)')` before any processing (regardless of `throwExceptions`); does not set `$isProcessed` or mutate instance config/primary result; `filename=null` uses current generator, explicit filename used as-is with no suffix (collision → `FILE_MOVE_FAILED`); quality clamped; local `targetPath` normalized/created; honors `throwExceptions` on failure.
 - `useTempWorkspace(bool $use = true): self` — option `useTempWorkspace` (default false) set via `setDefaultConfig()`/`applyOption()`/constructor config/per-instance fluent setter (returns `$this` for chaining); `false` keeps source in PHP tmp (legacy `stageSourceFile()` uses `move_uploaded_file()`), `cleanup()` no-op, `getTempPath()` null, `processCopy()` throws; `isTempWorkspaceEnabled(): bool`.
 - `preserveTempFile(bool $preserve = true): self` — option `preserveTempFile` (default false) settable via `setDefaultConfig()`/`applyOption()` and per-instance setter/config; effective only when `useTempWorkspace=true`; disables auto-delete of workspace, manual delete via `cleanup()`.
-- `cleanup(): void` — deletes workspace + source copy, nulls `getTempPath()`; `getTempPath(): ?string` — path to workspace source or null before first processing/after cleanup.
+- `cleanup(): void` / `destroy(): void` (explicit alias) — deletes workspace + source copy, nulls `getTempPath()`; `getTempPath(): ?string` — path to workspace source or null before first processing/after cleanup.
 - `is_uploaded(): FileUploadResult` — alias of `uploaded()`.
 - `isProcessed(): bool` / `is_processed(): bool` — processed success flag; `withFile()` resets caches, `validated`/`validationFailed`, `$isProcessed`/`$processedResult`, detaches workspace (original keeps its own).
 
@@ -99,7 +99,7 @@ Fluent setters (return `self`): `setTargetPath(string)` (empty/whitespace throws
 
 Validation: `validate(): bool`. Preconditions fail-fast (no file → `FILE_NOT_SET`, PHP upload error → `UPLOAD_ERR_*` first, then not uploaded → `NOT_UPLOADED`), then collect-all (MIME normalized → min size → max size → custom validators). Sets `$validated = true` on success, `$validationFailed = true` on failure; `process()` after failed `validate()`/`uploaded()` does not rerun validators. Custom validator receives a copy of `$_FILES` entry with `size` replaced by actual disk size; returns `true` / `false` / `string`; exceptions are caught into `ErrorCode::EXCEPTION` and fail validation (no exception escapes `validate()`/`uploaded()`). Size uses actual `filesize(tmp_name)` when available.
 
-Accessors: `getErrors(): array` (resolved strings), `getErrorStack(): array` (raw `['code'=>ErrorCode,'params'=>[...]]`), `getFile(): array`, `getFileIndex(): ?int`, `getTempPath(): ?string`, `isProcessed(): bool`, `is_processed(): bool`, `cleanup(): void`, `withFile(array, ?int): self` (clone, resets `validated`/`validationFailed`/`errorStack`/`uploadedResult`/`detectedMimeType`/`isProcessed`/`processedResult`, detaches workspace).
+Accessors: `getErrors(): array` (resolved strings), `getErrorStack(): array` (raw `['code'=>ErrorCode,'params'=>[...]]`), `getFile(): array`, `getFileIndex(): ?int`, `getTempPath(): ?string`, `isProcessed(): bool`, `is_processed(): bool`, `cleanup(): void`, `destroy(): void` (alias), `withFile(array, ?int): self` (clone, resets `validated`/`validationFailed`/`errorStack`/`uploadedResult`/`detectedMimeType`/`isProcessed`/`processedResult`, detaches workspace).
 
 Options (`validOptions` / `applyOption` / `setDefaultConfig`): `targetPath`, `allowedMimeTypes`, `maxFileSize` (normalized/fallback), `minFileSize`, `filenameGenerator`, `throwExceptions`, `validators`, `targetMimeType`, `targetImageQuality` (clamped 0..100), `locale`, `conversionCallback`, `deferredConversionMimeTypes`, `preserveTempFile` (bool, default false; instance value overrides default; only with `useTempWorkspace=true`), `useTempWorkspace` (bool, default false; instance value overrides default). Default locale is `'ru'`. `setDefaultConfig` is additive (calls once at startup). README: configuration section + full options table are near the top (right after Installation) and explain that `setDefaultConfig()` applies to all subsequent instances in the process.
 
@@ -208,6 +208,12 @@ Current status: **146 tests, 666 assertions — all pass** (PHPUnit 10.5.64, PHP
 
 ## History (changelog)
 
+### 0.99.0 — pre-release candidate for 1.0.0
+
+- Hardened `TempWorkspace::__construct()`: random token is generated before directory creation and reused as registry id; `mkdir/chmod/registry/registerShutdown` wrapped in try/catch that removes created dir + unregisters id if any Throwable happens (fixes theoretical leak if random_bytes threw after mkdir).
+- Added `FileUpload::destroy(): void` explicit alias of `cleanup()` (README/AGENTS updated); `FileUploadResult` has no resources and no destroy method.
+- README: added «Статус версии 0.99.0 (pre-release)» documenting pre-1.0 status and consciously accepted constraints: default `allowedMimeTypes` empty / `maxFileSize` unset, unsanitized custom `filenameGenerator`, `useTempWorkspace=false` default/processCopy RuntimeException/getTempPath null/cleanup no-op/preserve inactive, `preserveTempFile=true` manual cleanup + SIGKILL caveat, process-global static state (`setDefaultConfig`, `ErrorMessages`, `ImageConvertor::$maxPixels`) and non-FPM guidance (amPHP/Octane/Swoole/RoadRunner/queues; `FileUploadResult` needs no destroy); «Ограничения» updated with amPHP/non-FPM wording. No code/API changes beyond TempWorkspace constructor hardening; tests unchanged 146 tests / 666 assertions (verified PHP 8.2.30/8.3.31/8.4.28 full suite with GD+curl+ffprobe).
+
 ### 0.4.12 — opt-in temp workspace + docs restructure
 
 - Temp workspace is now opt-in via option `useTempWorkspace` (bool, default `false`): added to `validOptions`/`applyOption()`/`setDefaultConfig()`/constructor config + chainable fluent setter `useTempWorkspace(bool $use = true): self` and `isTempWorkspaceEnabled(): bool`; instance value overrides global. Disabling calls `cleanup()`.
@@ -310,4 +316,4 @@ The previous AGENTS.md was an untracked draft (never committed; identical copy i
 
 ### Package history (from git commits, 0.0.1 → 0.3.0)
 
-`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` → `0.4.9` → `0.4.10` → `0.4.11` → `0.4.12` (HEAD). Initial commit is pre-0.0.1.
+`0.0.1` → `0.0.2` → `0.0.3` → `0.1.0` → `0.1.1` → `0.1.2` → `0.1.3` → `0.1.4` → `0.1.5` → `0.1.6` → `0.1.7` → `0.1.8` → `0.1.9` → `0.1.10` → `0.1.11` → `0.2.0` → `0.3.0` → `0.4.0` → `0.4.1` → `0.4.2` → `0.4.3` → `0.4.4` → `0.4.5` → `0.4.6` → `0.4.7` → `0.4.8` → `0.4.9` → `0.4.10` → `0.4.11` → `0.4.12` → `0.99.0` (HEAD). Initial commit is pre-0.0.1.
